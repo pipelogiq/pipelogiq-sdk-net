@@ -84,6 +84,27 @@ See [`examples/InsuranceClaimWorkflow`](examples/InsuranceClaimWorkflow/README.m
 for an end-to-end claim and cancellation example that keeps business state in
 the consumer database.
 
+## Schedules
+
+Register a recurring, interval, or one-shot trigger; every firing creates an
+ordinary pipeline that your existing handlers serve unchanged.
+
+```csharp
+await ScheduleBuilder
+    .Create("dispatch-due-emails", options)
+    .Cron("*/1 * * * *", timeZone: "Europe/Madrid")
+    .WithAction<DispatchDueEmailsHandler>("dispatch", new { batchSize = 200 })
+    .WithOverlapPolicy(OverlapPolicy.Skip)
+    .Catchup(CatchupPolicy.None)
+    .Jitter(TimeSpan.FromSeconds(15))
+    .AddKeyword("owner", "tiqet")
+    .ApplyAsync(ct);
+```
+
+`ApplyAsync` is an idempotent upsert, so calling it on every deploy is a no-op
+when nothing changed. Requires server `v0.5.0-preview.1` or later.
+See `docs/schedules.md`.
+
 ## Tracing
 
 The SDK is compatible with OpenTelemetry conventions and W3C trace context.
@@ -107,6 +128,7 @@ Details: `docs/compatibility.md`
 ## Documentation
 
 - `docs/getting-started.md`
+- `docs/schedules.md`
 - `docs/tracing-opentelemetry.md`
 - `docs/compatibility.md`
 - `docs/ai-agent.md`

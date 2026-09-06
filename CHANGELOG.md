@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Schedules.** `ScheduleBuilder` registers a recurring, interval, or one-shot
+  trigger; every firing creates an ordinary pipeline that existing handlers serve
+  unchanged. It reuses `PipelineBuilder` for the definition, so a definition that
+  works as a pipeline works as a schedule.
+  - `Cron(expression, timeZone)`, `Every(TimeSpan)` (minimum 10 seconds), and
+    `RunOnceAt(DateTimeOffset)`.
+  - `WithOverlapPolicy`, `Catchup`, and `Jitter`. Invalid values are rejected in
+    the builder rather than at the server.
+  - `ApplyAsync` is an idempotent upsert keyed on the name: calling it on every
+    deploy is a no-op when nothing changed.
+  - Keywords and context items land on the stored definition, which is what each
+    firing creates.
+- **`PipelogiqApiClient` schedule methods**: `PutScheduleAsync`,
+  `GetScheduleAsync`, `ListSchedulesAsync`, `ListScheduleRunsAsync`,
+  `PauseScheduleAsync`, `ResumeScheduleAsync`, `ArchiveScheduleAsync`, and
+  `TriggerScheduleAsync`.
+- **Schedule contracts** mirroring the server: `ScheduleUpsertRequest`,
+  `ScheduleResponse`, `ScheduleRunResponse`, `ScheduleHealth`, the list
+  responses, and the `ScheduleKind`, `OverlapPolicy`, `CatchupPolicy`, and
+  `ScheduleStatus` enums.
+- `docs/schedules.md`, including the DST behaviour worth knowing before choosing
+  a local time.
+
+Requires Pipelogiq server `v0.5.0-preview.1` or later.
+
 ## [0.4.0-preview.1] - 2026-09-04
 
 ### Added

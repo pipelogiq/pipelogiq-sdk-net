@@ -298,6 +298,162 @@ public class PipelogiqApiClient : BaseApiClient
         return PostAsync($"stages/{stageId}/resume", request, ct);
     }
 
+    /// <summary>
+    /// Creates or updates a schedule. The name is the identity, scoped to the
+    /// authenticated application and matched case-insensitively.
+    /// </summary>
+    /// <remarks>
+    /// The upsert is safe to run on every deploy: an unchanged body neither bumps
+    /// the definition version nor moves the next run.
+    /// </remarks>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="request">Trigger, policies, and the pipeline definition.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The stored schedule.</returns>
+    public Task<ScheduleResponse> PutScheduleAsync(
+        string name,
+        ScheduleUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(request);
+        return PutAsync<ScheduleResponse>($"schedules/{Uri.EscapeDataString(name.Trim())}", request, ct);
+    }
+
+    /// <summary>
+    /// Gets one schedule with its definition, policies, next and last run, and
+    /// recent-run health.
+    /// </summary>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The stored schedule.</returns>
+    public Task<ScheduleResponse> GetScheduleAsync(string name, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return GetAsync<ScheduleResponse>($"schedules/{Uri.EscapeDataString(name.Trim())}", ct);
+    }
+
+    /// <summary>
+    /// Lists the authenticated application's schedules.
+    /// </summary>
+    /// <param name="status">Optional lifecycle filter.</param>
+    /// <param name="cursor">Optional cursor from a previous page.</param>
+    /// <param name="limit">Page size, 1..200.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A page of schedules.</returns>
+    public Task<ScheduleListResponse> ListSchedulesAsync(
+        ScheduleStatus? status = null,
+        string? cursor = null,
+        int? limit = null,
+        CancellationToken ct = default)
+    {
+        var query = new List<string>();
+        if (status.HasValue)
+            query.Add($"status={status.Value}");
+        if (!string.IsNullOrWhiteSpace(cursor))
+            query.Add($"cursor={Uri.EscapeDataString(cursor.Trim())}");
+        if (limit.HasValue)
+            query.Add($"limit={limit.Value}");
+
+        var suffix = query.Count == 0 ? string.Empty : "?" + string.Join("&", query);
+        return GetAsync<ScheduleListResponse>($"schedules{suffix}", ct);
+    }
+
+    /// <summary>
+    /// Lists a schedule's run history, newest first.
+    /// </summary>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="cursor">Optional cursor from a previous page.</param>
+    /// <param name="limit">Page size, 1..200.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A page of runs.</returns>
+    public Task<ScheduleRunListResponse> ListScheduleRunsAsync(
+        string name,
+        string? cursor = null,
+        int? limit = null,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(cursor))
+            query.Add($"cursor={Uri.EscapeDataString(cursor.Trim())}");
+        if (limit.HasValue)
+            query.Add($"limit={limit.Value}");
+
+        var suffix = query.Count == 0 ? string.Empty : "?" + string.Join("&", query);
+        return GetAsync<ScheduleRunListResponse>(
+            $"schedules/{Uri.EscapeDataString(name.Trim())}/runs{suffix}", ct);
+    }
+
+    /// <summary>
+    /// Pauses a schedule. It stops creating pipelines; the definition and history
+    /// are kept.
+    /// </summary>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The paused schedule.</returns>
+    public Task<ScheduleResponse> PauseScheduleAsync(string name, CancellationToken ct = default)
+    {
+        return PostScheduleActionAsync(name, "pause", ct);
+    }
+
+    /// <summary>
+    /// Resumes a schedule, recomputing its next run from now. A schedule paused
+    /// for a week does not wake up owing a week of ticks.
+    /// </summary>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The resumed schedule.</returns>
+    public Task<ScheduleResponse> ResumeScheduleAsync(string name, CancellationToken ct = default)
+    {
+        return PostScheduleActionAsync(name, "resume", ct);
+    }
+
+    /// <summary>
+    /// Archives a schedule. Re-applying its definition brings it back Active.
+    /// </summary>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The archived schedule.</returns>
+    public Task<ScheduleResponse> ArchiveScheduleAsync(string name, CancellationToken ct = default)
+    {
+        return PostScheduleActionAsync(name, "archive", ct);
+    }
+
+    /// <summary>
+    /// Runs a schedule immediately.
+    /// </summary>
+    /// <remarks>
+    /// A manual run does not move the schedule's cursor, and overlap and catch-up
+    /// policies do not apply to it: it was explicitly asked for.
+    /// </remarks>
+    /// <param name="name">Application-scoped schedule name.</param>
+    /// <param name="input">Optional replacement for the first stage's input.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The created run and its pipeline.</returns>
+    public Task<ScheduleTriggerResponse> TriggerScheduleAsync(
+        string name,
+        object? input = null,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return PostAsync<ScheduleTriggerResponse>(
+            $"schedules/{Uri.EscapeDataString(name.Trim())}/trigger",
+            new ScheduleTriggerRequest { Input = input },
+            ct);
+    }
+
+    private Task<ScheduleResponse> PostScheduleActionAsync(
+        string name,
+        string action,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return PostAsync<ScheduleResponse>(
+            $"schedules/{Uri.EscapeDataString(name.Trim())}/{action}", new { }, ct);
+    }
+
     private string ResolveApiKey()
     {
         var value = _apiKey ?? GlobalRunnerContext.Token;
