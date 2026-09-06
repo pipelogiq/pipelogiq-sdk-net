@@ -1,0 +1,61 @@
+using Microsoft.Extensions.DependencyInjection;
+using PipelogiqSDK.Configuration;
+using PipelogiqSDK.Execution;
+
+namespace PipelogiqSDK.Api;
+
+/// <summary>
+/// Dependency injection helpers that do not depend on a transport.
+/// </summary>
+/// <remarks>
+/// A consumer normally calls <c>AddPipelogiq</c> from the AMQP package or
+/// <c>AddPipelogiqHttpWorker</c> from the HTTP package; both build on this.
+/// Call it directly when you want the API client and builders without a worker
+/// runtime at all — a service that only creates pipelines, for example.
+/// </remarks>
+public static class CoreServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers the transport-agnostic Pipelogiq services: options, the API
+    /// client, and the stage executor.
+    /// </summary>
+    /// <param name="services">Service collection.</param>
+    /// <param name="runnerOptions">Runner options.</param>
+    /// <returns>Updated service collection.</returns>
+    public static IServiceCollection AddPipelogiqCore(
+        this IServiceCollection services,
+        PipelogiqRunnerOptions runnerOptions)
+    {
+        ArgumentNullException.ThrowIfNull(runnerOptions);
+
+        if (string.IsNullOrWhiteSpace(runnerOptions.ApiKey))
+        {
+            throw new ArgumentNullException(nameof(runnerOptions.ApiKey));
+        }
+
+        if (string.IsNullOrWhiteSpace(runnerOptions.ApiUrl))
+        {
+            throw new ArgumentNullException(nameof(runnerOptions.ApiUrl));
+        }
+
+        services.AddSingleton(runnerOptions);
+        services.AddSingleton<PipelogiqApiClient>();
+        services.AddTransient<StageExecutor>();
+
+        GlobalRunnerContext.Options = runnerOptions;
+
+        return services;
+    }
+
+    /// <summary>
+    /// Stores the global bearer token used by SDK builders and the API client.
+    /// </summary>
+    /// <param name="services">Service collection.</param>
+    /// <param name="token">Bearer token.</param>
+    /// <returns>Updated service collection.</returns>
+    public static IServiceCollection AddPipelogiqToken(this IServiceCollection services, string token)
+    {
+        GlobalRunnerContext.Token = token;
+        return services;
+    }
+}

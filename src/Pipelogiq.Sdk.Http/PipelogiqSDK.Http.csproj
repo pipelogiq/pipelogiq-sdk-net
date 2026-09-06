@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>PipelogiqSDK.Http</AssemblyName>
+    <RootNamespace>PipelogiqSDK.Http</RootNamespace>
+    <PackageId>PipelogiqSDK.Http</PackageId>
+    <Description>HTTP worker runtime for Pipelogiq — pull stage jobs, hold a lease, and report results over HTTP only, with no broker client on the dependency graph. Same RegisterHandler surface and the same handlers as the AMQP runner.</Description>
+    <PackageTags>pipelogiq;workflow;orchestration;pipeline;worker;http;opentelemetry</PackageTags>
+    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
+  </PropertyGroup>
+
+  <!-- Core only, and deliberately no RabbitMQ.Client: the point of this package
+       is that an HTTP-only consumer never has a broker client on its graph. -->
+  <ItemGroup>
+    <ProjectReference Include="../Pipelogiq.Sdk.Core/PipelogiqSDK.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

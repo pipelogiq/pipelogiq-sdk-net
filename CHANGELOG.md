@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1-preview.1] - 2026-09-06
+
+Schedules, and an HTTP transport that lets a worker run with no broker client on
+its dependency graph.
+
+### Added
+
+- **Schedules.** `ScheduleBuilder` registers a recurring, interval, or one-shot
+  trigger; every firing creates an ordinary pipeline that existing handlers serve
+  unchanged. It reuses `PipelineBuilder` for the definition, so a definition that
+  works as a pipeline works as a schedule.
+  - `Cron(expression, timeZone)`, `Every(TimeSpan)` (minimum 10 seconds), and
+    `RunOnceAt(DateTimeOffset)`.
+  - `WithOverlapPolicy`, `Catchup`, and `Jitter`. Invalid values are rejected in
+    the builder rather than at the server.
+  - `ApplyAsync` is an idempotent upsert keyed on the name: calling it on every
+    deploy is a no-op when nothing changed.
+  - Keywords and context items land on the stored definition, which is what each
+    firing creates.
+  - `PipelogiqApiClient` gains `PutScheduleAsync`, `GetScheduleAsync`,
+    `ListSchedulesAsync`, `ListScheduleRunsAsync`, `PauseScheduleAsync`,
+    `ResumeScheduleAsync`, `ArchiveScheduleAsync`, and `TriggerScheduleAsync`.
+  - Requires Pipelogiq server `v0.5.0-preview.1` or later.
+- **HTTP worker transport.** `PipelogiqSDK.Http` provides `HttpPipelineRunner`,
+  which pulls jobs, holds and renews a lease, reports the result, and acks — over
+  HTTP only. Same `RegisterHandler` surface, same handlers, same `StageExecutor`
+  as the AMQP runner; only the transport differs.
+  - `PipelogiqApiClient` gains `PullJobAsync`, `AckJobAsync`, and
+    `PostStageResultAsync`.
+  - Example at `examples/HttpWorker`.
+  - Requires Pipelogiq server `v0.4.1-preview.1` or later.
+- **`AddPipelogiqCore`** registers the options, the API client, and the stage
+  executor with no worker runtime, for a service that creates pipelines but does
+  not run one.
+
+### Changed
+
+- **The SDK ships as three packages.** `PipelogiqSDK.Core` holds the contracts,
+  builders, API client, and stage execution with no transport dependency;
+  `PipelogiqSDK` adds the AMQP runtime; `PipelogiqSDK.Http` adds the HTTP one.
+
+  `PipelogiqSDK` depends on `PipelogiqSDK.Core`, so **an existing consumer changes
+  nothing**: keep the same package reference, keep calling `AddPipelogiq`, and
+  every type stays in the namespace it was in. The public API is unchanged.
+
+  Types did move assembly, which is binary-breaking even though it is
+  source-compatible: rebuild rather than dropping a new `PipelogiqSDK.dll` next to
+  an old compiled consumer.
+
 ### Added
 
 - **Schedules.** `ScheduleBuilder` registers a recurring, interval, or one-shot

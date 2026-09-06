@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>PipelogiqSDK.Core</AssemblyName>
+    <RootNamespace>PipelogiqSDK</RootNamespace>
+    <PackageId>PipelogiqSDK.Core</PackageId>
+    <Description>Transport-agnostic core of the Pipelogiq .NET SDK — contracts, builders, the API client, and stage execution. Reference this directly when you create pipelines but do not run a worker; the AMQP and HTTP worker packages both build on it.</Description>
+    <PackageTags>pipelogiq;workflow;orchestration;pipeline;opentelemetry</PackageTags>
+    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
+  </PropertyGroup>
+
+  <!-- No transport dependency lives here on purpose: a consumer that cannot take
+       a broker client must be able to reference this package. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

@@ -84,6 +84,27 @@ See [`examples/InsuranceClaimWorkflow`](examples/InsuranceClaimWorkflow/README.m
 for an end-to-end claim and cancellation example that keeps business state in
 the consumer database.
 
+## HTTP workers
+
+A worker that cannot take a broker dependency references `PipelogiqSDK.Http`
+instead of `PipelogiqSDK`. Same handlers, same `RegisterHandler`, same
+`StageResult` — only the transport differs, and `RabbitMQ.Client` is not on the
+dependency graph.
+
+```csharp
+services.AddPipelogiqHttpWorker(new PipelogiqRunnerOptions { ApiKey = apiKey, ApiUrl = apiUrl });
+
+var runner = host.Services.GetRequiredService<HttpPipelineRunner>();
+runner.RegisterHandler("GreetStageHandler", typeof(GreetStageHandler));
+await runner.StartAsync(cts.Token);
+```
+
+The runner pulls with a long poll, acquires and renews the stage lease, reports
+the result, and acks only after it was accepted. Requires server
+`v0.4.1-preview.1` or later. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
+
+Prefer the AMQP runner when the dependency is acceptable: a pull is a poll.
+
 ## Schedules
 
 Register a recurring, interval, or one-shot trigger; every firing creates an
@@ -129,6 +150,7 @@ Details: `docs/compatibility.md`
 
 - `docs/getting-started.md`
 - `docs/schedules.md`
+- `examples/HttpWorker/README.md`
 - `docs/tracing-opentelemetry.md`
 - `docs/compatibility.md`
 - `docs/ai-agent.md`

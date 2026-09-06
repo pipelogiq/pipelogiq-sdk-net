@@ -19,8 +19,12 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 
+# Core first: PipelogiqSDK and PipelogiqSDK.Http depend on it, and nuget.org
+# rejects a package whose dependency is not yet indexed.
 projects=(
+  "$ROOT_DIR/src/Pipelogiq.Sdk.Core/PipelogiqSDK.Core.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk/PipelogiqSDK.csproj"
+  "$ROOT_DIR/src/Pipelogiq.Sdk.Http/PipelogiqSDK.Http.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Redis/Pipelogiq.Sdk.Redis.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Postgres/Pipelogiq.Sdk.Postgres.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Testing/Pipelogiq.Sdk.Testing.csproj"

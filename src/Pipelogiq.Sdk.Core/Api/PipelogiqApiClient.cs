@@ -299,6 +299,96 @@ public class PipelogiqApiClient : BaseApiClient
     }
 
     /// <summary>
+    /// Pulls the next stage job for a handler queue over HTTP.
+    /// </summary>
+    /// <remarks>
+    /// This is the HTTP alternative to an AMQP consumer. The returned token is an
+    /// in-flight handle, not a lease: acquire the stage lease before executing.
+    ///
+    /// The queue must belong to the authenticated application. Until the token is
+    /// acked the message stays unacknowledged on the broker, and the server
+    /// requeues it if the token expires.
+    /// </remarks>
+    /// <param name="queue">StageNext queue name, app_{applicationId}_{handler}_StageNext.</param>
+    /// <param name="waitSeconds">Seconds to wait for a message, 0..20. Zero answers immediately.</param>
+    /// <param name="workerSessionToken">Worker session token from bootstrap.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The delivery, or null when the queue stayed empty.</returns>
+    public async Task<PullJobResponse?> PullJobAsync(
+        string queue,
+        int waitSeconds,
+        string workerSessionToken,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(queue);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerSessionToken);
+        if (waitSeconds is < 0 or > 20)
+            throw new ArgumentOutOfRangeException(nameof(waitSeconds), "waitSeconds must be between 0 and 20.");
+
+        // An empty queue answers 204, which deserializes to null rather than
+        // being an error: it is the normal case in a polling loop.
+        return await PostAsync<PullJobResponse?>(
+            "jobs/pull",
+            new PullJobRequest { Queue = queue.Trim(), WaitSeconds = waitSeconds },
+            ct,
+            WorkerSessionHeaders(workerSessionToken));
+    }
+
+    /// <summary>
+    /// Acknowledges or requeues a pulled stage job.
+    /// </summary>
+    /// <remarks>
+    /// Ack with <paramref name="requeue"/> false only after
+    /// <see cref="PostStageResultAsync"/> returned accepted: acking earlier drops
+    /// the job while its result is still unqueued. Requeue when the handler has
+    /// not started and will not start.
+    /// </remarks>
+    /// <param name="token">In-flight token from the pull.</param>
+    /// <param name="requeue">True returns the message to the queue.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public Task AckJobAsync(string token, bool requeue = false, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        return PostAsync("jobs/ack", new AckJobRequest { Token = token, Requeue = requeue }, ct);
+    }
+
+    /// <summary>
+    /// Reports a stage result over HTTP.
+    /// </summary>
+    /// <remarks>
+    /// The body is the same stage_result message an AMQP worker publishes, so
+    /// retry policies, execution-ID fencing, WebSocket updates and metrics behave
+    /// identically.
+    ///
+    /// Acceptance means queued, not applied: a stale, duplicate, or
+    /// terminal-stage result is accepted here and discarded by the consumer.
+    /// That is what makes retrying a 503 safe.
+    /// </remarks>
+    /// <param name="result">Stage result, echoing ExecutionId and Attempt from the delivery.</param>
+    /// <param name="workerSessionToken">Worker session token from bootstrap.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The acceptance acknowledgement.</returns>
+    public Task<StageResultAcceptedResponse> PostStageResultAsync(
+        StageResultDto result,
+        string workerSessionToken,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(result.StageId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(result.ExecutionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerSessionToken);
+
+        return PostAsync<StageResultAcceptedResponse>(
+            $"stages/{result.StageId}/result",
+            result,
+            ct,
+            WorkerSessionHeaders(workerSessionToken));
+    }
+
+    private static Dictionary<string, string> WorkerSessionHeaders(string workerSessionToken) =>
+        new() { ["X-Worker-Session"] = workerSessionToken };
+
+    /// <summary>
     /// Creates or updates a schedule. The name is the identity, scoped to the
     /// authenticated application and matched case-insensitively.
     /// </summary>

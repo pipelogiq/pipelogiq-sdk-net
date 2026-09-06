@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+
+  <!-- PipelogiqSDK.Http only. Referencing PipelogiqSDK instead would pull
+       RabbitMQ.Client onto this project's dependency graph, which is exactly
+       what this example exists to avoid. -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Pipelogiq.Sdk.Http/PipelogiqSDK.Http.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
+  </ItemGroup>
+</Project>
