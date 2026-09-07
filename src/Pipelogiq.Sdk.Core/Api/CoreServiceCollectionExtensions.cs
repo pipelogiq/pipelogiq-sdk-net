@@ -39,7 +39,17 @@ public static class CoreServiceCollectionExtensions
         }
 
         services.AddSingleton(runnerOptions);
-        services.AddSingleton<PipelogiqApiClient>();
+        // The API client rides on IHttpClientFactory: pooled connections, handler rotation
+        // for DNS changes, and no socket exhaustion from long-lived hosts.
+        services
+            .AddHttpClient<PipelogiqApiClient>(client => client.Timeout = runnerOptions.ApiTimeout)
+            .ConfigurePrimaryHttpMessageHandler(() =>
+            {
+                var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
+                if (runnerOptions.AllowInsecureServerCertificate)
+                    handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+                return handler;
+            });
         services.AddTransient<StageExecutor>();
 
         GlobalRunnerContext.Options = runnerOptions;

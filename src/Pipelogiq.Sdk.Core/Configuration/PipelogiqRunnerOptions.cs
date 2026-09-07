@@ -19,7 +19,16 @@ public class PipelogiqRunnerOptions
     /// Allows an invalid HTTPS server certificate. Disabled by default.
     /// Use only for explicitly isolated local development environments.
     /// </summary>
+    /// <remarks>
+    /// Disables TLS certificate validation for the API connection. Development only:
+    /// with this on, any host that answers on the URL is trusted.
+    /// </remarks>
     public bool AllowInsecureServerCertificate { get; set; }
+
+    /// <summary>
+    /// Per-request timeout for API calls. Long-poll pulls extend it by their own wait.
+    /// </summary>
+    public TimeSpan ApiTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Gets or sets worker name reported to control plane.

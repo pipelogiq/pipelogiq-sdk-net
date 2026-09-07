@@ -16,11 +16,24 @@ public class PipelogiqApiClient : BaseApiClient
     /// Initializes a client from runner options.
     /// </summary>
     /// <param name="options">Runner options.</param>
+    /// <summary>
+    /// Creates a client over an <see cref="HttpClient"/> supplied by <c>IHttpClientFactory</c>.
+    /// This is the constructor <c>AddPipelogiqCore</c> registers.
+    /// </summary>
+    public PipelogiqApiClient(HttpClient httpClient, PipelogiqRunnerOptions options)
+        : base(httpClient, options.ApiUrl, options.ApiKey)
+    {
+        _apiKey = options.ApiKey;
+        if (!string.IsNullOrWhiteSpace(GlobalRunnerContext.Token))
+            SetBearerToken(GlobalRunnerContext.Token);
+    }
+
     public PipelogiqApiClient(PipelogiqRunnerOptions options)
         : base(
             options.ApiUrl,
             options.ApiKey,
-            allowInsecureServerCertificate: options.AllowInsecureServerCertificate)
+            allowInsecureServerCertificate: options.AllowInsecureServerCertificate,
+            timeout: options.ApiTimeout)
     {
         _apiKey = options.ApiKey;
     }
@@ -178,15 +191,6 @@ public class PipelogiqApiClient : BaseApiClient
         return PostAsync("workers/shutdown", request, ct, BuildSessionHeaders(workerSessionToken));
     }
 
-    /// <summary>
-    /// Requests RabbitMQ connection details from API.
-    /// </summary>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>RabbitMQ connection settings.</returns>
-    public Task<RabbitConnectionResponse> GetRabbitMqConnectionAsync(CancellationToken ct = default)
-    {
-        return GetAsync<RabbitConnectionResponse>("rabbitmq/connection", ct);
-    }
 
     /// <summary>
     /// Appends stages to a running pipeline (used by AI agent orchestrator).

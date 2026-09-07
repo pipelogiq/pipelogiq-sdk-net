@@ -13,35 +13,68 @@ public abstract class BaseApiClient
     private readonly string _baseUrl;
 
     /// <summary>
-    /// Initializes a new API client instance.
+    /// Initializes a client over an externally managed <see cref="HttpClient"/>, typically
+    /// one supplied by <c>IHttpClientFactory</c>. The caller owns the client's lifetime.
+    /// </summary>
+    /// <param name="httpClient">Configured HTTP client.</param>
+    /// <param name="baseUrl">Base API URL.</param>
+    /// <param name="apiKey">Optional API key.</param>
+    protected BaseApiClient(HttpClient httpClient, string baseUrl, string? apiKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        _httpClient = httpClient;
+        _baseUrl = baseUrl.TrimEnd('/');
+        ApplyDefaultHeaders(apiKey);
+    }
+
+    /// <summary>
+    /// Initializes a self-contained client. Connections come from a process-wide pooled
+    /// handler, so constructing many clients does not exhaust sockets, and pooled
+    /// connections are recycled every two minutes so DNS changes are picked up.
     /// </summary>
     /// <param name="baseUrl">Base API URL.</param>
     /// <param name="apiKey">Optional API key.</param>
-    /// <param name="handler">Optional HTTP message handler.</param>
+    /// <param name="handler">Optional HTTP message handler; when supplied the client owns it.</param>
+    /// <param name="allowInsecureServerCertificate">Development only: accept any TLS certificate.</param>
+    /// <param name="timeout">Per-request timeout; defaults to 30 seconds.</param>
     protected BaseApiClient(
         string baseUrl,
         string? apiKey = null,
         HttpMessageHandler? handler = null,
-        bool allowInsecureServerCertificate = false)
+        bool allowInsecureServerCertificate = false,
+        TimeSpan? timeout = null)
     {
         _baseUrl = baseUrl.TrimEnd('/');
-        _httpClient = new HttpClient(handler ?? CreateDefaultHandler(allowInsecureServerCertificate));
-
-        _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-
-        if (!string.IsNullOrWhiteSpace(apiKey))
-        {
-            _httpClient.DefaultRequestHeaders.Add("apikey", apiKey);
-            _httpClient.DefaultRequestHeaders.Add("X-API-Key", apiKey);
-        }
+        _httpClient = handler is null
+            ? new HttpClient(SharedHandler(allowInsecureServerCertificate), disposeHandler: false)
+            : new HttpClient(handler);
+        _httpClient.Timeout = timeout ?? TimeSpan.FromSeconds(30);
+        ApplyDefaultHeaders(apiKey);
     }
 
-    private static HttpMessageHandler CreateDefaultHandler(bool allowInsecureServerCertificate)
+    private void ApplyDefaultHeaders(string? apiKey)
     {
-        var handler = new HttpClientHandler();
+        _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            _httpClient.DefaultRequestHeaders.Add("X-API-Key", apiKey);
+    }
+
+    private static readonly Lazy<HttpMessageHandler> SecureHandler = new(() => CreateHandler(false));
+    private static readonly Lazy<HttpMessageHandler> InsecureHandler = new(() => CreateHandler(true));
+
+    private static HttpMessageHandler SharedHandler(bool allowInsecureServerCertificate)
+        => allowInsecureServerCertificate ? InsecureHandler.Value : SecureHandler.Value;
+
+    private static HttpMessageHandler CreateHandler(bool allowInsecureServerCertificate)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        };
         if (allowInsecureServerCertificate)
-            handler.ServerCertificateCustomValidationCallback =
-                HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+        {
+            handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        }
         return handler;
     }
 
