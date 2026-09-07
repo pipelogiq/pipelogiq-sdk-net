@@ -135,7 +135,11 @@ See `docs/tracing-opentelemetry.md` for examples.
 
 ## AI Agent (Preview)
 
-The SDK includes optional AI agent handlers that can orchestrate tool calls as pipeline stages.
+```bash
+dotnet add package PipelogiqSDK.Agent --prerelease
+```
+
+The `PipelogiqSDK.Agent` package includes optional AI agent handlers that can orchestrate tool calls as pipeline stages.
 The built-in planner supports Anthropic, OpenAI, and Ollama, including step-level provider/model routing for `Plan`, `Think`, `Synthesize`, and `Critic`.
 See `docs/ai-agent.md` for setup, routing, confirmation flow, and security notes.
 

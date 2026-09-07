@@ -15,6 +15,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Pipelogiq.Sdk\PipelogiqSDK.csproj" />
+    <ProjectReference Include="..\..\src\Pipelogiq.Sdk.Agent\PipelogiqSDK.Agent.csproj" />
   </ItemGroup>
 </Project>

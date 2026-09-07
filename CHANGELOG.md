@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The AI agent is its own package, `PipelogiqSDK.Agent`.** `PipelogiqSDK` is the
+  AMQP worker runtime again and no longer carries the Anthropic, OpenAI and Telegram
+  clients. `PipelogiqSDK.Redis`, `PipelogiqSDK.Postgres` and `PipelogiqSDK.Testing`
+  reference the agent package. Namespaces are unchanged; add the package reference
+  and nothing else moves.
+- `PipelogiqApiClient` is registered through `IHttpClientFactory` with pooled,
+  rotating connections; self-constructed clients share one pooled handler and carry a
+  30-second default timeout (`PipelogiqRunnerOptions.ApiTimeout`).
+
+### Removed
+
+- `GetRabbitMqConnectionAsync` and the legacy `apikey` request header. The server
+  hands the broker address to AMQP workers at bootstrap; nothing else needs it.
+
 ## [0.4.1-preview.1] - 2026-09-06
 
 Schedules, and an HTTP transport that lets a worker run with no broker client on

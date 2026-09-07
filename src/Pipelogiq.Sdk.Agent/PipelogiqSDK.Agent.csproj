@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>PipelogiqSDK.Agent</PackageId>
+    <RootNamespace>PipelogiqSDK.Agent</RootNamespace>
+    <Description>AI agent orchestration for Pipelogiq — plan/think/tool/critic/responder stage handlers over Anthropic, OpenAI or Ollama, OpenAPI tool loading, and a Telegram channel. Optional; the worker runtime in PipelogiqSDK does not depend on it.</Description>
+    <PackageTags>pipelogiq;agent;llm;anthropic;openai;telegram</PackageTags>
+    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Pipelogiq.Sdk/PipelogiqSDK.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

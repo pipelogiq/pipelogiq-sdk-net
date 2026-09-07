@@ -25,6 +25,7 @@ projects=(
   "$ROOT_DIR/src/Pipelogiq.Sdk.Core/PipelogiqSDK.Core.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk/PipelogiqSDK.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Http/PipelogiqSDK.Http.csproj"
+  "$ROOT_DIR/src/Pipelogiq.Sdk.Agent/PipelogiqSDK.Agent.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Redis/Pipelogiq.Sdk.Redis.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Postgres/Pipelogiq.Sdk.Postgres.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Testing/Pipelogiq.Sdk.Testing.csproj"

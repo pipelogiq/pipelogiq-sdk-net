@@ -6,7 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Pipelogiq.Sdk\PipelogiqSDK.csproj" />
+    <ProjectReference Include="..\Pipelogiq.Sdk.Agent\PipelogiqSDK.Agent.csproj" />
   </ItemGroup>
 
   <ItemGroup>
