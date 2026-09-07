@@ -44,7 +44,7 @@ executor with no runtime at all.
 
 ## Supported Pipelogiq server versions
 
-`0.4.1-preview.1` pairs with Pipelogiq server `v0.5.0-preview.1`.
+`0.5.0-preview.1` pairs with Pipelogiq server `v0.6.0-preview.1`.
 
 `0.4.0-preview.1` pairs with Pipelogiq server `v0.4.0-preview.1`.
 

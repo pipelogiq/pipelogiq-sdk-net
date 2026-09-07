@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0-preview.1] - 2026-09-07
+
 ### Changed
 
 - **The AI agent is its own package, `PipelogiqSDK.Agent`.** `PipelogiqSDK` is the
