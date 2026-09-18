@@ -50,6 +50,7 @@ public sealed class MetricsLifecycleObserver : IAgentLifecycleObserver
         AgentMeter.CreateCounter<long>("pipelogiq.agent.approval_requests", "requests",
             "Number of human-approval requests");
 
+    /// <inheritdoc />
     public Task OnToolExecutedAsync(AgentToolLifecycleEvent e, CancellationToken ct = default)
     {
         ToolCallsCounter.Add(1,
@@ -59,6 +60,7 @@ public sealed class MetricsLifecycleObserver : IAgentLifecycleObserver
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task OnSessionCompletedAsync(AgentSessionLifecycleEvent e, CancellationToken ct = default)
     {
         SessionsCompletedCounter.Add(1);
@@ -70,12 +72,14 @@ public sealed class MetricsLifecycleObserver : IAgentLifecycleObserver
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task OnBudgetWarningAsync(AgentBudgetLifecycleEvent e, CancellationToken ct = default)
     {
         BudgetWarningsCounter.Add(1);
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
     public Task OnApprovalRequestedAsync(AgentApprovalLifecycleEvent e, CancellationToken ct = default)
     {
         ApprovalRequestsCounter.Add(1);

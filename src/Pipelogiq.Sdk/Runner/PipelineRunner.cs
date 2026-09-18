@@ -32,7 +32,7 @@ public class PipelineRunner
     private readonly object _stateSync = new();
 
     private readonly Dictionary<string, Type> _handlerTypes = new();
-    private readonly Dictionary<string, IStageHandler> _handlerInstances = new();
+    private readonly Dictionary<string, object> _handlerInstances = new();
     private readonly List<IModel> _consumerChannels = new();
     private readonly List<(IModel Channel, string ConsumerTag)> _activeConsumers = new();
     private readonly ConcurrentQueue<WorkerEventItem> _pendingWorkerEvents = new();
@@ -61,6 +61,9 @@ public class PipelineRunner
     private long _inFlightJobs;
     private long _jobsProcessed;
     private long _jobsFailed;
+    private int _running;
+    private CancellationToken _shutdownToken;
+    private readonly ConcurrentQueue<(IModel Channel, string Queue)> _cancelledConsumers = new();
 
     /// <summary>
     /// Initializes runner instance.
@@ -88,6 +91,20 @@ public class PipelineRunner
     /// <param name="handler">Handler instance.</param>
     public void RegisterHandler(string handlerName, IStageHandler handler)
     {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        ArgumentNullException.ThrowIfNull(handler);
+        WorkerRuntime.ValidateHandler(handlerName, handler.GetType());
+        _handlerTypes.Remove(handlerName);
+        _handlerInstances[handlerName] = handler;
+    }
+
+    /// <summary>Registers a typed handler instance. The caller owns its lifetime.</summary>
+    public void RegisterHandler<TInput>(string handlerName, IStageHandler<TInput> handler) where TInput : class
+    {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        ArgumentNullException.ThrowIfNull(handler);
+        WorkerRuntime.ValidateHandler(handlerName, handler.GetType());
+        _handlerTypes.Remove(handlerName);
         _handlerInstances[handlerName] = handler;
     }
 
@@ -98,6 +115,9 @@ public class PipelineRunner
     /// <param name="handlerType">Handler type resolved from DI container.</param>
     public void RegisterHandler(string handlerName, Type handlerType)
     {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        WorkerRuntime.ValidateHandler(handlerName, handlerType);
+        _handlerInstances.Remove(handlerName);
         _handlerTypes[handlerName] = handlerType;
     }
 
@@ -106,9 +126,9 @@ public class PipelineRunner
     /// </summary>
     /// <typeparam name="THandler">Handler type resolved from DI container.</typeparam>
     /// <param name="handlerName">Handler name from stage messages.</param>
-    public void RegisterHandler<THandler>(string handlerName) where THandler : class, IStageHandler
+    public void RegisterHandler<THandler>(string handlerName) where THandler : class
     {
-        _handlerTypes[handlerName] = typeof(THandler);
+        RegisterHandler(handlerName, typeof(THandler));
     }
 
     /// <summary>
@@ -117,6 +137,15 @@ public class PipelineRunner
     /// <param name="stoppingToken">Cancellation token.</param>
     public async Task StartAsync(CancellationToken stoppingToken)
     {
+        if (Interlocked.Exchange(ref _running, 1) != 0)
+            throw new InvalidOperationException("The worker is already running.");
+        try { await RunAsync(stoppingToken); }
+        finally { Volatile.Write(ref _running, 0); }
+    }
+
+    private async Task RunAsync(CancellationToken stoppingToken)
+    {
+        _shutdownToken = stoppingToken;
         IReadOnlyCollection<string> supportedHandlers;
         try
         {
@@ -162,23 +191,25 @@ public class PipelineRunner
                 continue;
             }
 
-            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            using var sessionCts = new CancellationTokenSource();
+            using var intakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, sessionCts.Token);
             var sessionToken = sessionCts.Token;
+            var intakeToken = intakeCts.Token;
             var heartbeatTask = RunHeartbeatLoopAsync(sessionToken);
 
             try
             {
-                while (!sessionToken.IsCancellationRequested && !_sessionInvalid)
+                while (!intakeToken.IsCancellationRequested && !_sessionInvalid)
                 {
                     try
                     {
                         if (ConnectAndSubscribe(sessionToken))
                         {
                             SetReadyStateForCurrentConnection();
-                            await WaitForReconnectSignalAsync(sessionToken);
+                            await WaitForReconnectSignalAsync(intakeToken, sessionToken);
                         }
                     }
-                    catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (intakeToken.IsCancellationRequested)
                     {
                         break;
                     }
@@ -239,10 +270,10 @@ public class PipelineRunner
                         }
                     }
 
-                    if (sessionToken.IsCancellationRequested || _sessionInvalid)
+                    if (intakeToken.IsCancellationRequested || _sessionInvalid)
                         break;
 
-                    await DelayBeforeRetry(sessionToken);
+                    await DelayBeforeRetry(intakeToken);
                 }
             }
             finally
@@ -254,6 +285,7 @@ public class PipelineRunner
                 }
 
                 sessionCts.Cancel();
+                await DrainInFlightJobsAsync(TimeSpan.FromSeconds(12));
                 await AwaitSilently(heartbeatTask);
                 DisposeMessaging();
             }
@@ -302,40 +334,7 @@ public class PipelineRunner
     }
 
     private WorkerBootstrapRequest BuildBootstrapRequest(IReadOnlyCollection<string> supportedHandlers)
-    {
-        var capabilities = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["batchAck"] = false,
-            ["otel"] = false,
-        };
-
-        if (_runnerOptions.Capabilities is not null)
-        {
-            foreach (var capability in _runnerOptions.Capabilities)
-                capabilities[capability.Key] = capability.Value;
-        }
-
-        Dictionary<string, string>? metadata = null;
-        if (_runnerOptions.Metadata is not null && _runnerOptions.Metadata.Count > 0)
-            metadata = new Dictionary<string, string>(_runnerOptions.Metadata, StringComparer.OrdinalIgnoreCase);
-
-        metadata ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        metadata["sdk"] = "dotnet";
-
-        return new WorkerBootstrapRequest
-        {
-            WorkerName = ResolveWorkerName(),
-            InstanceId = ResolveInstanceId(),
-            WorkerVersion = ResolveWorkerVersion(),
-            SdkVersion = ResolveSdkVersion(),
-            Environment = ResolveEnvironment(),
-            HostName = Environment.MachineName,
-            Pid = Environment.ProcessId,
-            SupportedHandlers = supportedHandlers.ToList(),
-            Capabilities = capabilities,
-            Metadata = metadata
-        };
-    }
+        => WorkerRuntime.Bootstrap(_runnerOptions, supportedHandlers);
 
     private static void ValidateBootstrapResponse(WorkerBootstrapResponse bootstrapResponse)
     {
@@ -536,7 +535,7 @@ public class PipelineRunner
         return true;
     }
 
-    private async Task WaitForReconnectSignalAsync(CancellationToken stoppingToken)
+    private async Task WaitForReconnectSignalAsync(CancellationToken stoppingToken, CancellationToken executionToken)
     {
         var consecutiveClosedChecks = 0;
         const int maxClosedChecksBeforeReconnect = 4;
@@ -562,7 +561,7 @@ public class PipelineRunner
             else
             {
                 consecutiveClosedChecks = 0;
-                TrySubscribeMissingStageNextQueues(stoppingToken);
+                TrySubscribeMissingStageNextQueues(executionToken);
             }
 
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
@@ -571,7 +570,7 @@ public class PipelineRunner
 
     private async Task HandleMessageAsync(IModel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
     {
-        if (stoppingToken.IsCancellationRequested || _sessionInvalid)
+        if (_shutdownToken.IsCancellationRequested || stoppingToken.IsCancellationRequested || _sessionInvalid)
         {
             SafeNack(channel, delivery.DeliveryTag, requeue: true);
             return;
@@ -601,7 +600,7 @@ public class PipelineRunner
             return;
         }
 
-        if (parsedMessage is null || string.IsNullOrWhiteSpace(parsedMessage.StageHandlerName))
+        if (parsedMessage is null || parsedMessage.StageId <= 0 || string.IsNullOrWhiteSpace(parsedMessage.StageHandlerName))
         {
             Interlocked.Increment(ref _jobsFailed);
             _logger.LogWarning("Dropping invalid StageNext payload.");
@@ -677,7 +676,7 @@ public class PipelineRunner
                 ex,
                 "Processing failed for stage {StageId}. Message disposition follows DLQ settings.",
                 parsedMessage.StageId);
-            SafeNack(channel, delivery.DeliveryTag, requeue: ShouldRequeueAfterFailure());
+            await RetryOrRequeueAsync(channel, delivery, rawMessage, stoppingToken);
         }
         finally
         {
@@ -711,112 +710,119 @@ public class PipelineRunner
 
         try
         {
-            var executionData = BuildExecutionData(stage);
-            executionData.Logger = logger;
-            executionData.CancellationToken = executionCts.Token;
-            logger.Info(
-                $"Stage execution starting [stageId={stage.StageId}, handler={stage.StageHandlerName}, pipelineId={stage.PipelineId}, attempt={stage.Attempt}]");
-
-            if (string.IsNullOrWhiteSpace(stage.ExecutionId))
+            try
             {
-                using var publishCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await SetStatusToRunning(stage.StageId, publishCts.Token);
+                var executionData = BuildExecutionData(stage);
+                executionData.Logger = logger;
+                executionData.CancellationToken = executionCts.Token;
+                logger.Info(
+                    $"Stage execution starting [stageId={stage.StageId}, handler={stage.StageHandlerName}, pipelineId={stage.PipelineId}, attempt={stage.Attempt}]");
+
+                if (string.IsNullOrWhiteSpace(stage.ExecutionId))
+                {
+                    using var publishCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    await SetStatusToRunning(stage.StageId, publishCts.Token);
+                }
+
+                var stageResult = await WorkerRuntime.ExecuteAsync(_stageExecutor, executionData);
+
+                resultDto.Result = stageResult.Result;
+                resultDto.IsSuccess = stageResult.IsSuccess;
+                resultDto.ErrorCode = stageResult.ErrorCode;
+                resultDto.Retryable = (stageResult as IClassifiedStageResult)?.Retryable;
+                resultDto.ContextItems = stageResult.ContextItems;
+                resultDto.NextStageId = stageResult.NextStageId;
+                resultDto.RunNextIfCurrentFailed = stageResult.RunNextIfCurrentFailed;
+                resultDto.IsWaitingForApproval = stageResult.IsWaitingForApproval;
+                resultDto.AppendedStages = stageResult.AppendedStages?
+                    .Select(MapAppendedStage)
+                    .ToList();
+                logger.Info(
+                    $"Stage execution finished [stageId={stage.StageId}, success={stageResult.IsSuccess}, waitingForApproval={stageResult.IsWaitingForApproval}, errorCode={stageResult.ErrorCode ?? "-"}, nextStageId={(stageResult.NextStageId?.ToString() ?? "-")}, contextItems={stageResult.ContextItems?.Count ?? 0}, appendedStages={stageResult.AppendedStages?.Count ?? 0}]");
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (leaseState.Lost)
+            {
+                logger.Warning(
+                    $"Stage execution cancelled after lease loss [stageId={stage.StageId}, attempt={stage.Attempt}]");
+            }
+            catch (OperationCanceledException)
+            {
+                resultDto.Result = "Stage handler exceeded its execution timeout.";
+                resultDto.IsSuccess = false;
+                resultDto.ErrorCode = StageErrorCodes.Timeout;
+                resultDto.Retryable = true;
+                logger.Error(
+                    $"Stage execution timed out [stageId={stage.StageId}, attempt={stage.Attempt}]");
+            }
+            catch (TimeoutException)
+            {
+                resultDto.Result = "Upstream operation timed out.";
+                resultDto.IsSuccess = false;
+                resultDto.ErrorCode = StageErrorCodes.Timeout;
+                resultDto.Retryable = true;
+                logger.Error($"Stage execution reported a timeout [stageId={stage.StageId}]");
+            }
+            catch (HttpRequestException)
+            {
+                resultDto.Result = "Upstream transport request failed.";
+                resultDto.IsSuccess = false;
+                resultDto.ErrorCode = StageErrorCodes.TransportUnavailable;
+                resultDto.Retryable = true;
+                logger.Error($"Stage execution reported a transport failure [stageId={stage.StageId}]");
+            }
+            catch (IOException)
+            {
+                resultDto.Result = "Upstream transport became unavailable.";
+                resultDto.IsSuccess = false;
+                resultDto.ErrorCode = StageErrorCodes.TransportUnavailable;
+                resultDto.Retryable = true;
+                logger.Error($"Stage execution reported a transport failure [stageId={stage.StageId}]");
+            }
+            catch (Exception ex)
+            {
+                resultDto.Result = "Stage handler failed with an unclassified exception.";
+                resultDto.IsSuccess = false;
+                resultDto.ErrorCode = "UNHANDLED_EXCEPTION";
+                resultDto.Retryable = false;
+                logger.Error(
+                    $"Stage execution crashed [stageId={stage.StageId}, handler={stage.StageHandlerName}, exceptionType={ex.GetType().Name}]");
+            }
+            finally
+            {
+                resultDto.Logs = logger.Logs;
             }
 
-            var stageResult = await _stageExecutor.ExecuteStageHandlerAsync(executionData);
+            if (leaseState.Lost)
+            {
+                _logger.LogWarning(
+                    "Not publishing result for stage {StageId}, execution {ExecutionId}: execution lease was lost.",
+                    stage.StageId,
+                    stage.ExecutionId);
+                return false;
+            }
 
-            resultDto.Result = stageResult.Result;
-            resultDto.IsSuccess = stageResult.IsSuccess;
-            resultDto.ErrorCode = stageResult.ErrorCode;
-            resultDto.Retryable = (stageResult as IClassifiedStageResult)?.Retryable;
-            resultDto.ContextItems = stageResult.ContextItems;
-            resultDto.NextStageId = stageResult.NextStageId;
-            resultDto.RunNextIfCurrentFailed = stageResult.RunNextIfCurrentFailed;
-            resultDto.IsWaitingForApproval = stageResult.IsWaitingForApproval;
-            resultDto.AppendedStages = stageResult.AppendedStages?
-                .Select(MapAppendedStage)
-                .ToList();
-            logger.Info(
-                $"Stage execution finished [stageId={stage.StageId}, success={stageResult.IsSuccess}, waitingForApproval={stageResult.IsWaitingForApproval}, errorCode={stageResult.ErrorCode ?? "-"}, nextStageId={(stageResult.NextStageId?.ToString() ?? "-")}, contextItems={stageResult.ContextItems?.Count ?? 0}, appendedStages={stageResult.AppendedStages?.Count ?? 0}]");
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (leaseState.Lost)
-        {
-            logger.Warning(
-                $"Stage execution cancelled after lease loss [stageId={stage.StageId}, attempt={stage.Attempt}]");
-        }
-        catch (OperationCanceledException)
-        {
-            resultDto.Result = "Stage handler exceeded its execution timeout.";
-            resultDto.IsSuccess = false;
-            resultDto.ErrorCode = StageErrorCodes.Timeout;
-            resultDto.Retryable = true;
-            logger.Error(
-                $"Stage execution timed out [stageId={stage.StageId}, attempt={stage.Attempt}]");
-        }
-        catch (TimeoutException)
-        {
-            resultDto.Result = "Upstream operation timed out.";
-            resultDto.IsSuccess = false;
-            resultDto.ErrorCode = StageErrorCodes.Timeout;
-            resultDto.Retryable = true;
-            logger.Error($"Stage execution reported a timeout [stageId={stage.StageId}]");
-        }
-        catch (HttpRequestException)
-        {
-            resultDto.Result = "Upstream transport request failed.";
-            resultDto.IsSuccess = false;
-            resultDto.ErrorCode = StageErrorCodes.TransportUnavailable;
-            resultDto.Retryable = true;
-            logger.Error($"Stage execution reported a transport failure [stageId={stage.StageId}]");
-        }
-        catch (IOException)
-        {
-            resultDto.Result = "Upstream transport became unavailable.";
-            resultDto.IsSuccess = false;
-            resultDto.ErrorCode = StageErrorCodes.TransportUnavailable;
-            resultDto.Retryable = true;
-            logger.Error($"Stage execution reported a transport failure [stageId={stage.StageId}]");
-        }
-        catch (Exception ex)
-        {
-            resultDto.Result = "Stage handler failed with an unclassified exception.";
-            resultDto.IsSuccess = false;
-            resultDto.ErrorCode = "UNHANDLED_EXCEPTION";
-            resultDto.Retryable = false;
-            logger.Error(
-                $"Stage execution crashed [stageId={stage.StageId}, handler={stage.StageHandlerName}, exceptionType={ex.GetType().Name}]");
+            using var resultPublishCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            resultPublishCts.CancelAfter(TimeSpan.FromSeconds(10));
+            var serializedResult = PipelineMessageSerializer.Serialize(resultDto);
+            _logger.LogInformation(
+                "Publishing result for stage {StageId}, execution {ExecutionId}, success={IsSuccess}, errorCode={ErrorCode}.",
+                stage.StageId,
+                stage.ExecutionId,
+                resultDto.IsSuccess,
+                resultDto.ErrorCode);
+            await PublishToQueueAsync(_stageResultQueue, serializedResult, resultPublishCts.Token);
+
+            return resultDto.IsSuccess;
         }
         finally
         {
             leaseMonitorCts.Cancel();
             await AwaitSilently(leaseMonitorTask);
-            resultDto.Logs = logger.Logs;
         }
-
-        if (leaseState.Lost)
-        {
-            _logger.LogWarning(
-                "Not publishing result for stage {StageId}, execution {ExecutionId}: execution lease was lost.",
-                stage.StageId,
-                stage.ExecutionId);
-            return false;
-        }
-
-        using var resultPublishCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var serializedResult = PipelineMessageSerializer.Serialize(resultDto);
-        _logger.LogInformation(
-            "Publishing result for stage {StageId}, execution {ExecutionId}, success={IsSuccess}, errorCode={ErrorCode}.",
-            stage.StageId,
-            stage.ExecutionId,
-            resultDto.IsSuccess,
-            resultDto.ErrorCode);
-        await PublishToQueueAsync(_stageResultQueue, serializedResult, resultPublishCts.Token);
-
-        return resultDto.IsSuccess;
     }
 
     private static WorkerAppendedStageMessage MapAppendedStage(StageInfo stage)
@@ -869,9 +875,11 @@ public class PipelineRunner
         LeaseMonitorState state,
         CancellationToken stoppingToken)
     {
+        var leaseWorkerId = _workerId;
+        var leaseSessionToken = _workerSessionToken;
         if (string.IsNullOrWhiteSpace(stage.ExecutionId) ||
-            string.IsNullOrWhiteSpace(_workerId) ||
-            string.IsNullOrWhiteSpace(_workerSessionToken))
+            string.IsNullOrWhiteSpace(leaseWorkerId) ||
+            string.IsNullOrWhiteSpace(leaseSessionToken))
         {
             state.MarkLost();
             executionCts.Cancel();
@@ -894,8 +902,8 @@ public class PipelineRunner
                 var renewed = await _apiClient.RenewStageLeaseAsync(
                     stage.StageId,
                     stage.ExecutionId,
-                    _workerId,
-                    _workerSessionToken,
+                    leaseWorkerId,
+                    leaseSessionToken,
                     stoppingToken);
                 if (!renewed.Acquired)
                 {
@@ -1002,58 +1010,35 @@ public class PipelineRunner
 
     private bool EnsureQueueExists(string queueName, bool markWorkerDegradedOnMissing = true)
     {
-        if (_connection is null)
-            throw new InvalidOperationException("RabbitMQ connection is not available.");
-
-        using var probeChannel = _connection.CreateModel();
-        try
+        if (!EnsureSingleQueue(queueName, null, markWorkerDegradedOnMissing)) return false;
+        if (!(_bootstrap?.MessageBroker.DlqEnabled ?? false)) return true;
+        var ttl = _bootstrap?.MessageBroker.DlqTtlSec ?? 0;
+        IDictionary<string, object>? args = ttl > 0 ? new Dictionary<string, object>
         {
-            probeChannel.QueueDeclarePassive(queueName);
-            return true;
-        }
+            ["x-message-ttl"] = (long)ttl * 1000,
+            ["x-dead-letter-exchange"] = "",
+            ["x-dead-letter-routing-key"] = queueName
+        } : null;
+        return EnsureSingleQueue(queueName + ".dlq", args, markWorkerDegradedOnMissing);
+    }
+
+    private bool EnsureSingleQueue(string queueName, IDictionary<string, object>? arguments, bool markDegraded)
+    {
+        if (_connection is null) throw new InvalidOperationException("RabbitMQ connection is not available.");
+        using var probe = _connection.CreateModel();
+        try { probe.QueueDeclarePassive(queueName); return true; }
         catch (OperationInterruptedException ex) when (IsQueueNotFound(ex))
         {
-            if (_runnerOptions.QueueProvisioningMode == QueueProvisioningMode.AssertOnly)
+            if (_runnerOptions.QueueProvisioningMode != QueueProvisioningMode.Ensure)
             {
-                if (markWorkerDegradedOnMissing)
-                {
-                    SetState(
-                        WorkerStates.Degraded,
-                        "Waiting for RabbitMQ queues to become available.",
-                        $"Queue '{queueName}' does not exist yet.");
-                }
-
-                _logger.LogWarning(
-                    "Queue {QueueName} does not exist yet and QueueProvisioningMode is AssertOnly. Retrying in {RetryDelay}.",
-                    queueName,
-                    RetryDelay);
+                if (markDegraded) SetState(WorkerStates.Degraded, "Waiting for RabbitMQ queues.", $"Queue '{queueName}' is missing.");
                 return false;
             }
         }
+        using var create = _connection.CreateModel();
+        try { create.QueueDeclare(queueName, durable: true, exclusive: false, autoDelete: false, arguments: arguments); }
         catch (OperationInterruptedException ex) when (IsPreconditionFailed(ex))
-        {
-            throw BuildQueueConfigurationException(queueName, "passive assert", ex);
-        }
-
-        if (_runnerOptions.QueueProvisioningMode != QueueProvisioningMode.Ensure)
-            return false;
-
-        using var createChannel = _connection.CreateModel();
-        try
-        {
-            createChannel.QueueDeclare(
-                queue: queueName,
-                durable: true,
-                exclusive: false,
-                autoDelete: false,
-                arguments: BuildQueueArguments());
-        }
-        catch (OperationInterruptedException ex) when (IsPreconditionFailed(ex))
-        {
-            throw BuildQueueConfigurationException(queueName, "ensure declare", ex);
-        }
-
-        _logger.LogInformation("Created missing queue {QueueName} using bootstrap DLQ arguments.", queueName);
+        { throw BuildQueueConfigurationException(queueName, "ensure declare", ex); }
         return true;
     }
 
@@ -1067,6 +1052,11 @@ public class PipelineRunner
 
         var consumer = new AsyncEventingBasicConsumer(consumerChannel);
         consumer.Received += (_, ea) => HandleMessageAsync(consumerChannel, ea, stoppingToken);
+        consumer.ConsumerCancelled += (_, _) =>
+        {
+            _cancelledConsumers.Enqueue((consumerChannel, queueName));
+            return Task.CompletedTask;
+        };
 
         var consumerTag = consumerChannel.BasicConsume(queue: queueName, autoAck: false, consumer: consumer);
         _consumerChannels.Add(consumerChannel);
@@ -1079,6 +1069,17 @@ public class PipelineRunner
         if (_connection is null || !_connection.IsOpen)
             return;
 
+        while (_cancelledConsumers.TryDequeue(out var cancelled))
+        {
+            if (_activeConsumers.RemoveAll(item => ReferenceEquals(item.Channel, cancelled.Channel)) == 0) continue;
+            _consumerChannels.Remove(cancelled.Channel);
+            SafeDispose(cancelled.Channel);
+            lock (_queueStatusSync)
+            {
+                _activeStageNextQueues.Remove(cancelled.Queue);
+                _missingStageNextQueues.Add(cancelled.Queue);
+            }
+        }
         var missingQueues = SnapshotMissingStageNextQueueNames();
         if (missingQueues.Length == 0)
             return;
@@ -1169,20 +1170,8 @@ public class PipelineRunner
         }
 
         SetState(
-            WorkerStates.Ready,
+            WorkerStates.Degraded,
             $"Worker connected. StageNext subscriptions active: {activeStageNext}/{totalStageNext}. Waiting for {missingStageNextNames.Length} queue(s).");
-    }
-
-    private IDictionary<string, object> BuildQueueArguments()
-    {
-        var dlqEnabled = _bootstrap?.MessageBroker.DlqEnabled ?? false;
-        var dlqTtlSec = _bootstrap?.MessageBroker.DlqTtlSec ?? 0;
-
-        return new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["dlqEnabled"] = dlqEnabled,
-            ["dlqTtlSec"] = dlqTtlSec,
-        };
     }
 
     private WorkerConfigurationException BuildQueueConfigurationException(
@@ -1196,7 +1185,7 @@ public class PipelineRunner
 
         return new WorkerConfigurationException(
             $"Queue '{queueName}' failed {operation} with PRECONDITION_FAILED (406). " +
-            $"Expected arguments: dlqEnabled={dlqEnabled}, dlqTtlSec={dlqTtlSec}. " +
+            $"Expected server-compatible main/retry topology (retry enabled={dlqEnabled}, retry TTL seconds={dlqTtlSec}). " +
             $"Broker reason: {brokerReason}",
             ex);
     }
@@ -1211,27 +1200,38 @@ public class PipelineRunner
         return ex.ShutdownReason?.ReplyCode == 406;
     }
 
-    private async Task PublishToQueueAsync(string queueName, string payload, CancellationToken stoppingToken)
+    private async Task PublishToQueueAsync(string queueName, string payload, CancellationToken stoppingToken,
+        IBasicProperties? originalProperties = null)
     {
         await _publishLock.WaitAsync(stoppingToken);
         try
         {
-            if (_publishChannel is null || !_publishChannel.IsOpen)
+            var channel = _publishChannel;
+            if (channel is null || !channel.IsOpen)
                 throw new InvalidOperationException("RabbitMQ publish channel is not available.");
-
-            var properties = _publishChannel.CreateBasicProperties();
+            var properties = channel.CreateBasicProperties();
             properties.Persistent = true;
-            properties.MessageId = Guid.NewGuid().ToString("D");
-
-            var body = Encoding.UTF8.GetBytes(payload);
-            _publishChannel.BasicPublish(exchange: "", routingKey: queueName, basicProperties: properties, body: body);
-            stoppingToken.ThrowIfCancellationRequested();
-            _publishChannel.WaitForConfirmsOrDie(TimeSpan.FromSeconds(10));
+            properties.ContentType = originalProperties?.ContentType ?? "application/json";
+            properties.MessageId = originalProperties?.MessageId ?? Guid.NewGuid().ToString("D");
+            properties.Headers = originalProperties?.Headers;
+            BasicReturnEventArgs? returned = null;
+            EventHandler<BasicReturnEventArgs> onReturn = (_, args) =>
+            {
+                if (args.BasicProperties?.MessageId == properties.MessageId) Volatile.Write(ref returned, args);
+            };
+            channel.BasicReturn += onReturn;
+            try
+            {
+                channel.BasicPublish(exchange: "", routingKey: queueName, mandatory: true,
+                    basicProperties: properties, body: Encoding.UTF8.GetBytes(payload));
+                stoppingToken.ThrowIfCancellationRequested();
+                channel.WaitForConfirmsOrDie(TimeSpan.FromSeconds(10));
+                if (Volatile.Read(ref returned) is not null)
+                    throw new IOException($"RabbitMQ returned an unroutable publication to '{queueName}'.");
+            }
+            finally { channel.BasicReturn -= onReturn; }
         }
-        finally
-        {
-            _publishLock.Release();
-        }
+        finally { _publishLock.Release(); }
     }
 
     private long GetQueueLag()
@@ -1403,14 +1403,8 @@ public class PipelineRunner
 
             var shutdownRequest = new WorkerShutdownRequest
             {
-                WorkerId = _workerId,
-                State = WorkerStates.Stopped,
-                Message = "Worker shutdown.",
-                Metadata = new Dictionary<string, object?>
-                {
-                    ["jobsProcessed"] = Interlocked.Read(ref _jobsProcessed),
-                    ["jobsFailed"] = Interlocked.Read(ref _jobsFailed),
-                }
+                WorkerId = _workerId!,
+                Reason = "Worker shutdown."
             };
 
             await _apiClient.PostWorkerShutdownAsync(_workerSessionToken, shutdownRequest, stoppingToken);
@@ -1590,12 +1584,26 @@ public class PipelineRunner
         }
     }
 
-    private bool ShouldRequeueAfterFailure()
+    private async Task RetryOrRequeueAsync(IModel channel, BasicDeliverEventArgs delivery,
+        string payload, CancellationToken stoppingToken)
     {
-        if (_bootstrap is null)
-            return true;
-
-        return !_bootstrap.MessageBroker.DlqEnabled;
+        if (stoppingToken.IsCancellationRequested || _sessionInvalid || !(_bootstrap?.MessageBroker.DlqEnabled ?? false))
+        {
+            SafeNack(channel, delivery.DeliveryTag, requeue: true);
+            return;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // The server's main queues have no DLX. Retry is an explicit confirmed publish.
+            await PublishToQueueAsync(delivery.RoutingKey + ".dlq", payload, cts.Token, delivery.BasicProperties);
+            SafeAck(channel, delivery.DeliveryTag);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Retry publication failed; returning the original delivery to its queue.");
+            SafeNack(channel, delivery.DeliveryTag, requeue: true);
+        }
     }
 
     private static async Task AwaitSilently(Task task)

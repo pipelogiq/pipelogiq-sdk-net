@@ -49,8 +49,8 @@ public sealed class AgentCriticHandlerTests
         Assert.Single(history);
         Assert.Equal("tool_call", history[0].Type);
         Assert.Equal("saveBudgetResult", history[0].ToolName);
-        Assert.False(context.Payload!.ContainsKey(AgentConstants.PendingProposal));
-        Assert.False(context.Payload!.ContainsKey(AgentConstants.CriticRejectionCount));
+        Assert.Null(context.Payload![AgentConstants.PendingProposal]);
+        Assert.Equal(0, context.Payload![AgentConstants.CriticRejectionCount]);
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public sealed class AgentCriticHandlerTests
         Assert.Equal("critic_feedback", history[0].Type);
         Assert.Contains("lineItems empty", history[0].Content);
         Assert.Equal(1, (int)context.Payload![AgentConstants.CriticRejectionCount]);
-        Assert.False(context.Payload!.ContainsKey(AgentConstants.PendingProposal));
+        Assert.Null(context.Payload![AgentConstants.PendingProposal]);
     }
 
     [Fact]

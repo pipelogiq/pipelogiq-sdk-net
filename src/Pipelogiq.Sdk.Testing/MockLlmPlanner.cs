@@ -13,6 +13,14 @@ public sealed class MockLlmPlanner : ILlmPlanner
     private string _synthesizeResponse = "Mock response.";
     private AgentPlan? _plan;
 
+    internal MockLlmPlanner Fork()
+    {
+        var copy = new MockLlmPlanner { _synthesizeResponse = _synthesizeResponse, _plan = _plan };
+        foreach (var step in _thinkSteps)
+            copy.EnqueueThinkStep(new MockThinkStep(System.Text.Json.JsonSerializer.Deserialize<AgentThinkDecision>(System.Text.Json.JsonSerializer.Serialize(step.Decision))!));
+        return copy;
+    }
+
     internal void EnqueueThinkStep(MockThinkStep step) => _thinkSteps.Enqueue(step);
     internal void SetSynthesizeResponse(string response) => _synthesizeResponse = response;
     internal void SetPlan(AgentPlan plan) => _plan = plan;
@@ -24,6 +32,7 @@ public sealed class MockLlmPlanner : ILlmPlanner
         string? systemPrompt = null,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var plan = _plan ?? new AgentPlan { DirectAnswer = "Mock direct answer." };
         return Task.FromResult(plan);
     }
@@ -38,6 +47,7 @@ public sealed class MockLlmPlanner : ILlmPlanner
         IReadOnlyList<AgentAttachment>? attachments = null,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         if (_thinkSteps.TryDequeue(out var step))
             return Task.FromResult(step.Decision);
 

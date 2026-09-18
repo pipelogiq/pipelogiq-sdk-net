@@ -6,6 +6,9 @@ using PipelogiqSDK.Agent.Configuration;
 using PipelogiqSDK.Agent.Telegram;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
+using PipelogiqSDK.Contracts;
+using PipelogiqSDK.Agent;
+using PipelogiqSDK.Agent.Models;
 
 using Xunit;
 
@@ -30,18 +33,13 @@ public sealed class TelegramAgentChannelHostedServiceTests
                 ApiUrl = "https://api.example.com",
                 ApiKey = "sdk-key"
             },
-            new StaticResponseHandler(
-                HttpStatusCode.Conflict,
-                """
-                {"type":"https://api.pipelogiq.dev/errors/conflict","title":"Conflict","status":409,"detail":"Stage is not in waiting-for-approval state or decision conflicts with previous resume"}
-                """,
-                "application/problem+json"));
+            new ApprovalApiHandler(BoundPipeline(), HttpStatusCode.Conflict));
 
         await service.HandleUpdateSafelyAsync(
             new TelegramUpdate
             {
                 UpdateId = 1001,
-                Message = CreateMessage("/approve 42")
+                Message = CreateMessage("/approve 10:42")
             },
             CancellationToken.None);
 
@@ -80,6 +78,80 @@ public sealed class TelegramAgentChannelHostedServiceTests
         Assert.Equal(
             "Request failed while processing the message. Check worker logs and try again.",
             telegramHandler.SentMessages[0]);
+    }
+
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("user")]
+    [InlineData("route")]
+    [InlineData("missing")]
+    [InlineData("redacted")]
+    [InlineData("duplicate")]
+    [InlineData("not-waiting")]
+    [InlineData("wrong-handler")]
+    [InlineData("wrong-pipeline")]
+    public async Task Approve_RequiresPersistedChatUserRouteAndWaitingAgentStage(string mismatch)
+    {
+        var pipeline = BoundPipeline();
+        var message = CreateMessage("/approve 10:42");
+        switch (mismatch)
+        {
+            case "chat": message.Chat!.Id++; break;
+            case "user": message.From!.Id++; break;
+            case "route": pipeline.PipelineContextItems![0].Value = JsonSerializer.Serialize(AgentReplyTarget.Telegram(999)); break;
+            case "missing": pipeline.PipelineContextItems!.RemoveAt(2); break;
+            case "redacted": pipeline.PipelineContextItems![2].IsSensitive = true; break;
+            case "duplicate": pipeline.PipelineContextItems!.Add(pipeline.PipelineContextItems[2]); break;
+            case "not-waiting": pipeline.Stages![0].Status = "Completed"; break;
+            case "wrong-handler": pipeline.Stages![0].StageHandlerName = "Other"; break;
+            case "wrong-pipeline": pipeline.Stages![0].PipelineId = 99; break;
+        }
+        var telegram = new RecordingTelegramHandler();
+        var api = new ApprovalApiHandler(pipeline, HttpStatusCode.OK);
+        var service = CreateService(telegram, new PipelogiqRunnerOptions { ApiKey = "test" }, api);
+        await service.HandleUpdateSafelyAsync(new TelegramUpdate { Message = message }, default);
+        Assert.Equal(0, api.ResumeCalls);
+        Assert.Contains("another user or chat", Assert.Single(telegram.SentMessages));
+    }
+
+    [Fact]
+    public async Task Approve_ValidBindingCallsResumeOnce_AndBareIdNeverCallsApi()
+    {
+        var telegram = new RecordingTelegramHandler();
+        var api = new ApprovalApiHandler(BoundPipeline(), HttpStatusCode.OK);
+        var service = CreateService(telegram, new PipelogiqRunnerOptions { ApiKey = "test" }, api);
+        await service.HandleUpdateSafelyAsync(new TelegramUpdate { Message = CreateMessage("/approve 42") }, default);
+        Assert.Equal(0, api.GetCalls);
+        await service.HandleUpdateSafelyAsync(new TelegramUpdate { Message = CreateMessage("/approve 10:42") }, default);
+        Assert.Equal(1, api.ResumeCalls);
+    }
+
+    private static PipelineResponse BoundPipeline() => new()
+    {
+        Id = 10,
+        Stages = [new StageDto { Id = 42, PipelineId = 10, Name = "agent:confirm", StageHandlerName = AgentConstants.ConfirmationHandlerName, Status = "WaitingForApproval" }],
+        PipelineContextItems =
+        [
+            new ContextItem { Key = AgentConstants.ReplyTarget, Value = JsonSerializer.Serialize(AgentReplyTarget.Telegram(123456)), ValueType = "test" },
+            new ContextItem { Key = "telegramChatId", Value = "123456", ValueType = "test" },
+            new ContextItem { Key = "telegramUserId", Value = "789", ValueType = "test" },
+        ]
+    };
+
+    private sealed class ApprovalApiHandler(PipelineResponse pipeline, HttpStatusCode resumeStatus) : HttpMessageHandler
+    {
+        public int GetCalls { get; private set; }
+        public int ResumeCalls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                GetCalls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(pipeline), Encoding.UTF8, "application/json") });
+            }
+            ResumeCalls++;
+            return Task.FromResult(new HttpResponseMessage(resumeStatus) { Content = new StringContent("{}", Encoding.UTF8, "application/json") });
+        }
     }
 
     private static TelegramAgentChannelHostedService CreateService(

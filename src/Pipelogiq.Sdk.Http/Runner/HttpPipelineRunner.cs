@@ -1,5 +1,7 @@
 using System.Net;
+
 using Microsoft.Extensions.Logging;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
@@ -39,7 +41,7 @@ public class HttpPipelineRunner
     private readonly StageExecutor _stageExecutor;
 
     private readonly Dictionary<string, Type> _handlerTypes = new();
-    private readonly Dictionary<string, IStageHandler> _handlerInstances = new();
+    private readonly Dictionary<string, object> _handlerInstances = new();
 
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
     private long _inFlightJobs;
@@ -49,6 +51,7 @@ public class HttpPipelineRunner
     private WorkerBootstrapResponse? _bootstrap;
     private string? _workerId;
     private string? _workerSessionToken;
+    private int _running;
 
     /// <summary>
     /// Initializes the HTTP runner.
@@ -76,6 +79,20 @@ public class HttpPipelineRunner
     /// <param name="handler">Handler instance.</param>
     public void RegisterHandler(string handlerName, IStageHandler handler)
     {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        ArgumentNullException.ThrowIfNull(handler);
+        WorkerRuntime.ValidateHandler(handlerName, handler.GetType());
+        _handlerTypes.Remove(handlerName);
+        _handlerInstances[handlerName] = handler;
+    }
+
+    /// <summary>Registers a typed handler instance. The caller owns its lifetime.</summary>
+    public void RegisterHandler<TInput>(string handlerName, IStageHandler<TInput> handler) where TInput : class
+    {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        ArgumentNullException.ThrowIfNull(handler);
+        WorkerRuntime.ValidateHandler(handlerName, handler.GetType());
+        _handlerTypes.Remove(handlerName);
         _handlerInstances[handlerName] = handler;
     }
 
@@ -86,6 +103,9 @@ public class HttpPipelineRunner
     /// <param name="handlerType">Handler type resolved from the DI container.</param>
     public void RegisterHandler(string handlerName, Type handlerType)
     {
+        if (Volatile.Read(ref _running) != 0) throw new InvalidOperationException("Register handlers before starting the worker.");
+        WorkerRuntime.ValidateHandler(handlerName, handlerType);
+        _handlerInstances.Remove(handlerName);
         _handlerTypes[handlerName] = handlerType;
     }
 
@@ -94,9 +114,9 @@ public class HttpPipelineRunner
     /// </summary>
     /// <typeparam name="THandler">Handler type resolved from the DI container.</typeparam>
     /// <param name="handlerName">Handler name from stage messages.</param>
-    public void RegisterHandler<THandler>(string handlerName) where THandler : class, IStageHandler
+    public void RegisterHandler<THandler>(string handlerName) where THandler : class
     {
-        _handlerTypes[handlerName] = typeof(THandler);
+        RegisterHandler(handlerName, typeof(THandler));
     }
 
     /// <summary>
@@ -105,55 +125,67 @@ public class HttpPipelineRunner
     /// <param name="stoppingToken">Cancellation token.</param>
     public async Task StartAsync(CancellationToken stoppingToken)
     {
-        var handlers = GetRegisteredHandlerNames();
-
-        while (!stoppingToken.IsCancellationRequested)
+        if (Interlocked.Exchange(ref _running, 1) != 0)
+            throw new InvalidOperationException("The worker is already running.");
+        try
         {
-            try
+            var handlers = GetRegisteredHandlerNames();
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await BootstrapAsync(handlers, stoppingToken);
-                var queues = ResolveStageQueues(handlers);
-
-                using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-
-                var pumps = queues
-                    .Select(queue => RunQueuePumpAsync(queue, sessionCts))
-                    .ToList();
-                pumps.Add(RunHeartbeatLoopAsync(sessionCts.Token));
-
-                // A pump returns only when the session is gone or the worker is
-                // stopping; either way the whole session restarts together.
-                await Task.WhenAny(pumps);
-                sessionCts.Cancel();
-                await Task.WhenAll(pumps.Select(AwaitSilently));
-
-                if (stoppingToken.IsCancellationRequested)
-                    break;
-
-                _logger.LogWarning("Worker session ended; bootstrapping again.");
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Worker session failed; retrying in {Delay}.", BootstrapRetryDelay);
-                await DelaySilently(BootstrapRetryDelay, stoppingToken);
+                try
+                {
+                    await BootstrapAsync(handlers, stoppingToken);
+                    var queues = ResolveStageQueues(handlers);
+                    using var sessionCts = new CancellationTokenSource();
+                    using var intakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, sessionCts.Token);
+                    var pumps = queues.Select(queue => RunQueuePumpAsync(queue, intakeCts.Token, sessionCts)).ToList();
+                    var heartbeat = RunHeartbeatLoopAsync(sessionCts.Token);
+                    var stop = Task.Delay(Timeout.InfiniteTimeSpan, intakeCts.Token);
+                    try
+                    {
+                        await Task.WhenAny(pumps.Append(heartbeat).Append(stop));
+                        intakeCts.Cancel();
+                        if (stoppingToken.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                await Task.WhenAll(pumps).WaitAsync(
+                                    _runnerOptions.DrainGracePeriod > TimeSpan.Zero ? _runnerOptions.DrainGracePeriod : TimeSpan.Zero);
+                            }
+                            catch (TimeoutException) { _logger.LogWarning("Worker drain deadline reached."); }
+                        }
+                    }
+                    finally
+                    {
+                        sessionCts.Cancel();
+                        // Handler awaits are cancellation-bounded; ACK uses an independent ten-second budget.
+                        try { await Task.WhenAll(pumps.Append(heartbeat)).WaitAsync(TimeSpan.FromSeconds(12)); }
+                        catch (TimeoutException) { foreach (var task in pumps.Append(heartbeat)) WorkerRuntime.Observe(task); }
+                        catch (OperationCanceledException) { }
+                    }
+                    if (!stoppingToken.IsCancellationRequested)
+                        _logger.LogWarning("Worker session ended; bootstrapping again.");
+                }
+                catch (WorkerConfigurationException) { throw; }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Worker session failed; retrying in {Delay}.", BootstrapRetryDelay);
+                    await DelaySilently(BootstrapRetryDelay, stoppingToken);
+                }
             }
         }
-
-        await ShutdownAsync();
+        finally
+        {
+            await ShutdownAsync();
+            Volatile.Write(ref _running, 0);
+        }
     }
 
     private async Task BootstrapAsync(IReadOnlyCollection<string> handlers, CancellationToken stoppingToken)
     {
         var response = await _apiClient.PostWorkerBootstrapAsync(
-            new WorkerBootstrapRequest
-            {
-                WorkerName = _runnerOptions.WorkerName ?? "pipelogiq-http-worker",
-                SupportedHandlers = handlers.ToList(),
-            },
+            WorkerRuntime.Bootstrap(_runnerOptions, handlers),
             stoppingToken);
 
         _bootstrap = response;
@@ -191,10 +223,10 @@ public class HttpPipelineRunner
             .ToList();
     }
 
-    private async Task RunQueuePumpAsync(string queue, CancellationTokenSource sessionCts)
+    private async Task RunQueuePumpAsync(string queue, CancellationToken stoppingToken, CancellationTokenSource sessionCts)
     {
-        var stoppingToken = sessionCts.Token;
         _logger.LogInformation("Polling {Queue}.", queue);
+        var errorDelay = ThrottleBackoff;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -215,6 +247,10 @@ public class HttpPipelineRunner
                 sessionCts.Cancel();
                 return;
             }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+            {
+                throw new WorkerConfigurationException("The worker queue is not authorized for this application.", ex);
+            }
             catch (Exception ex) when (IsThrottled(ex))
             {
                 _logger.LogDebug("Gateway is holding too many in-flight messages; backing off.");
@@ -224,80 +260,88 @@ public class HttpPipelineRunner
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Pull from {Queue} failed; retrying.", queue);
-                await DelaySilently(ThrottleBackoff, stoppingToken);
+                await DelaySilently(errorDelay, stoppingToken);
+                errorDelay = TimeSpan.FromSeconds(Math.Min(30, errorDelay.TotalSeconds * 2));
                 continue;
             }
 
+            errorDelay = ThrottleBackoff;
             // 204: the long poll expired with an empty queue, which is the normal
             // idle case. Go straight back into the next poll.
             if (job is null)
                 continue;
 
-            await ProcessJobAsync(job, stoppingToken);
+            if (stoppingToken.IsCancellationRequested)
+            {
+                await AckSilently(job.Token, requeue: true);
+                return;
+            }
+            await ProcessJobAsync(job, sessionCts.Token, sessionCts);
         }
     }
 
-    private async Task ProcessJobAsync(PullJobResponse job, CancellationToken stoppingToken)
+    private async Task ProcessJobAsync(PullJobResponse job, CancellationToken stoppingToken,
+        CancellationTokenSource? sessionCts = null)
     {
         var stage = job.Payload;
-        if (stage is null || string.IsNullOrWhiteSpace(stage.StageHandlerName))
+        if (stage is null || stage.StageId <= 0 || string.IsNullOrWhiteSpace(stage.StageHandlerName) || string.IsNullOrWhiteSpace(stage.ExecutionId))
         {
             _logger.LogWarning("Dropping a delivery with no usable StageNext payload.");
             await AckSilently(job.Token, requeue: false);
             return;
         }
-
         Interlocked.Increment(ref _inFlightJobs);
         try
         {
-            // Never execute on the strength of a delivery alone: a redelivery, a
-            // recovered stage, and a second worker all produce the same stageId.
-            // The lease is what decides who runs it.
             var lease = await _apiClient.AcquireStageLeaseAsync(
-                stage.StageId, stage.ExecutionId!, _workerId!, _workerSessionToken!, stoppingToken);
-
+                stage.StageId, stage.ExecutionId, _workerId!, _workerSessionToken!, stoppingToken);
             if (!lease.Acquired)
             {
-                _logger.LogInformation(
-                    "Skipping stage {StageId} execution {ExecutionId}: lease denied ({Reason}).",
-                    stage.StageId, stage.ExecutionId, lease.Reason ?? "unspecified");
                 Interlocked.Increment(ref _jobsProcessed);
                 await AckSilently(job.Token, requeue: false);
                 return;
             }
 
-            var result = await ExecuteAsync(stage, lease, stoppingToken);
-            if (result is null)
+            var leaseState = new LeaseState(lease.LeaseExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(1));
+            using var leaseCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            using var monitorCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            var renewal = RenewLeaseAsync(stage, lease, leaseCts, leaseState, monitorCts.Token);
+            try
             {
-                // The lease was lost mid-execution. The server has moved on and
-                // would fence the result anyway, so requeue instead of reporting.
-                await AckSilently(job.Token, requeue: true);
-                Interlocked.Increment(ref _jobsFailed);
-                return;
+                var result = await ExecuteAsync(stage, lease, leaseCts.Token, leaseState, stoppingToken);
+                if (result is null)
+                {
+                    // Recovery owns the next execution; this old delivery is no longer useful.
+                    if (leaseState.SessionExpired) sessionCts?.Cancel();
+                    await AckSilently(job.Token, requeue: false);
+                    Interlocked.Increment(ref _jobsFailed);
+                    return;
+                }
+                var disposition = await ReportResultAsync(result, leaseState, leaseCts.Token);
+                if (disposition == ResultDisposition.SessionExpired) sessionCts?.Cancel();
+                await AckSilently(job.Token, requeue: disposition is ResultDisposition.RetryLater or ResultDisposition.SessionExpired);
+                if (disposition == ResultDisposition.Accepted && result.IsSuccess)
+                    Interlocked.Increment(ref _jobsProcessed);
+                else Interlocked.Increment(ref _jobsFailed);
             }
-
-            var reported = await ReportResultAsync(result, lease, stoppingToken);
-            if (!reported)
+            finally
             {
-                // The result never reached the queue. Requeue so a new execution
-                // picks the stage up; this one's token is now stale.
-                await AckSilently(job.Token, requeue: true);
-                Interlocked.Increment(ref _jobsFailed);
-                return;
+                monitorCts.Cancel();
+                await AwaitSilently(renewal);
             }
-
-            // Ack only after the result was accepted. Acking earlier drops the
-            // job while its result is still unqueued.
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            sessionCts?.Cancel();
+            await AckSilently(job.Token, requeue: true);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            _logger.LogError(ex, "Stage {StageId} delivery was rejected permanently.", stage.StageId);
             await AckSilently(job.Token, requeue: false);
-
-            if (result.IsSuccess)
-                Interlocked.Increment(ref _jobsProcessed);
-            else
-                Interlocked.Increment(ref _jobsFailed);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Shutting down before execution finished: give the job back.
             await AckSilently(job.Token, requeue: true);
         }
         catch (Exception ex)
@@ -306,10 +350,7 @@ public class HttpPipelineRunner
             _logger.LogError(ex, "Processing failed for stage {StageId}.", stage.StageId);
             await AckSilently(job.Token, requeue: true);
         }
-        finally
-        {
-            Interlocked.Decrement(ref _inFlightJobs);
-        }
+        finally { Interlocked.Decrement(ref _inFlightJobs); }
     }
 
     /// <summary>
@@ -319,6 +360,8 @@ public class HttpPipelineRunner
     private async Task<StageResultDto?> ExecuteAsync(
         StageNextDto stage,
         StageLeaseResponse lease,
+        CancellationToken leaseToken,
+        LeaseState leaseLost,
         CancellationToken stoppingToken)
     {
         var resultDto = new StageResultDto
@@ -330,13 +373,9 @@ public class HttpPipelineRunner
         };
 
         var logger = new PipelineLogger();
-        using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        using var executionCts = CancellationTokenSource.CreateLinkedTokenSource(leaseToken);
         if (stage.TimeoutSeconds is > 0)
             executionCts.CancelAfter(TimeSpan.FromSeconds(stage.TimeoutSeconds.Value));
-
-        var leaseLost = new LeaseState();
-        using var leaseMonitorCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var leaseMonitor = RenewLeaseAsync(stage, lease, executionCts, leaseLost, leaseMonitorCts.Token);
 
         try
         {
@@ -344,7 +383,7 @@ public class HttpPipelineRunner
             data.Logger = logger;
             data.CancellationToken = executionCts.Token;
 
-            var stageResult = await _stageExecutor.ExecuteStageHandlerAsync(data);
+            var stageResult = await WorkerRuntime.ExecuteAsync(_stageExecutor, data);
 
             resultDto.Result = stageResult.Result;
             resultDto.IsSuccess = stageResult.IsSuccess;
@@ -406,8 +445,6 @@ public class HttpPipelineRunner
         }
         finally
         {
-            leaseMonitorCts.Cancel();
-            await AwaitSilently(leaseMonitor);
             resultDto.Logs = logger.Logs;
         }
 
@@ -418,50 +455,39 @@ public class HttpPipelineRunner
     /// Posts the result, retrying while the lease is still valid. A 503 is safe to
     /// retry: the consumer fences duplicates.
     /// </summary>
-    private async Task<bool> ReportResultAsync(
-        StageResultDto result,
-        StageLeaseResponse lease,
-        CancellationToken stoppingToken)
+    private async Task<ResultDisposition> ReportResultAsync(
+        StageResultDto result, LeaseState lease, CancellationToken stoppingToken)
     {
-        var deadline = lease.LeaseExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(1);
-
-        while (!stoppingToken.IsCancellationRequested)
+        // Bound delivery retries using the latest renewed lease at execution completion.
+        // Renewal continues during reporting so a slow accepted publish remains fenced correctly.
+        var deadline = lease.ExpiresAt;
+        while (!stoppingToken.IsCancellationRequested && !lease.Lost && DateTimeOffset.UtcNow < deadline)
         {
             try
             {
-                await _apiClient.PostStageResultAsync(result, _workerSessionToken!, stoppingToken);
-                return true;
+                using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                requestCts.CancelAfter(deadline - DateTimeOffset.UtcNow);
+                await _apiClient.PostStageResultAsync(result, _workerSessionToken!, requestCts.Token);
+                return ResultDisposition.Accepted;
             }
-            catch (Exception ex) when (IsBadRequest(ex))
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+            { return ResultDisposition.SessionExpired; }
+            catch (Exception ex) when (IsBadRequest(ex) || IsGone(ex))
             {
-                // A malformed result is a bug in this worker; retrying cannot help.
-                _logger.LogError(ex, "Stage {StageId} result was rejected as invalid.", result.StageId);
-                return false;
-            }
-            catch (Exception ex) when (IsGone(ex))
-            {
-                _logger.LogWarning("Stage {StageId} is gone or not ours; dropping the result.", result.StageId);
-                return false;
+                _logger.LogError(ex, "Stage {StageId} result was rejected permanently.", result.StageId);
+                return ResultDisposition.Drop;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                return false;
-            }
+            { return lease.Lost ? ResultDisposition.Drop : ResultDisposition.RetryLater; }
             catch (Exception ex)
             {
-                if (DateTimeOffset.UtcNow >= deadline)
-                {
-                    _logger.LogWarning(
-                        ex, "Stage {StageId} result could not be reported before the lease expired.", result.StageId);
-                    return false;
-                }
-
+                var remaining = deadline - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero) break;
                 _logger.LogWarning(ex, "Retrying the result for stage {StageId}.", result.StageId);
-                await DelaySilently(ResultRetryDelay, stoppingToken);
+                await DelaySilently(remaining < ResultRetryDelay ? remaining : ResultRetryDelay, stoppingToken);
             }
         }
-
-        return false;
+        return lease.Lost ? ResultDisposition.Drop : ResultDisposition.RetryLater;
     }
 
     private async Task RenewLeaseAsync(
@@ -471,6 +497,8 @@ public class HttpPipelineRunner
         LeaseState state,
         CancellationToken stoppingToken)
     {
+        var leaseWorkerId = _workerId;
+        var leaseSessionToken = _workerSessionToken;
         var expiresAt = initialLease.LeaseExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(1);
 
         while (!stoppingToken.IsCancellationRequested)
@@ -485,7 +513,7 @@ public class HttpPipelineRunner
             {
                 await Task.Delay(delay, stoppingToken);
                 var renewed = await _apiClient.RenewStageLeaseAsync(
-                    stage.StageId, stage.ExecutionId!, _workerId!, _workerSessionToken!, stoppingToken);
+                    stage.StageId, stage.ExecutionId!, leaseWorkerId!, leaseSessionToken!, stoppingToken);
 
                 if (!renewed.Acquired)
                 {
@@ -496,6 +524,14 @@ public class HttpPipelineRunner
                 }
 
                 expiresAt = renewed.LeaseExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(1);
+                state.ExpiresAt = expiresAt;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                state.SessionExpired = true;
+                state.MarkLost();
+                executionCts.Cancel();
+                return;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -566,7 +602,7 @@ public class HttpPipelineRunner
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await _apiClient.PostWorkerShutdownAsync(
                 _workerSessionToken,
-                new WorkerShutdownRequest { WorkerId = _workerId, State = "stopped", Message = "worker stopping" },
+                new WorkerShutdownRequest { WorkerId = _workerId, Reason = "worker stopping" },
                 cts.Token);
         }
         catch (Exception ex)
@@ -664,13 +700,7 @@ public class HttpPipelineRunner
     /// the only place the transport surfaces one.
     /// </summary>
     private static bool HasStatus(Exception ex, HttpStatusCode status)
-    {
-        if (ex is HttpRequestException http && http.StatusCode == status)
-            return true;
-
-        return ex.Message.Contains(((int)status).ToString(), StringComparison.Ordinal)
-            && ex.Message.Contains("status", StringComparison.OrdinalIgnoreCase);
-    }
+        => ex is HttpRequestException http && http.StatusCode == status;
 
     private static async Task AwaitSilently(Task task)
     {
@@ -696,12 +726,20 @@ public class HttpPipelineRunner
         }
     }
 
-    private sealed class LeaseState
+    private enum ResultDisposition { Accepted, Drop, RetryLater, SessionExpired }
+    private sealed class WorkerConfigurationException(string message, Exception inner) : Exception(message, inner);
+
+    private sealed class LeaseState(DateTimeOffset expiresAt)
     {
         private int _lost;
-
+        private long _expiry = expiresAt.UtcTicks;
         public bool Lost => Volatile.Read(ref _lost) == 1;
-
+        public bool SessionExpired { get; set; }
+        public DateTimeOffset ExpiresAt
+        {
+            get => new(Interlocked.Read(ref _expiry), TimeSpan.Zero);
+            set => Interlocked.Exchange(ref _expiry, value.UtcTicks);
+        }
         public void MarkLost() => Interlocked.Exchange(ref _lost, 1);
     }
 }

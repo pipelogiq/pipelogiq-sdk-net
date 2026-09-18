@@ -33,8 +33,8 @@ internal sealed class DemoPipelineLauncher(
             .WithAction<ReceiptHandler>(
                 stageName: "send-receipt",
                 input: null)
-            .AddKeyword("example", "worker-and-pipeline-host")
-            .AddKeyword("flow", "checkout")
+            .AddLabel("example", "worker-and-pipeline-host")
+            .AddLabel("flow", "checkout")
             .AddContextItem("orderId", orderId)
             .AddContextItem("customerId", customerId)
             .AddContextItem("customerEmail", "demo.customer@example.com");

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Agent;
 using PipelogiqSDK.Agent.Configuration;
@@ -21,7 +22,8 @@ public class AgentCriticHandler(
     IAgentCriticResolver criticResolver,
     IAgentToolRegistry toolRegistry,
     AgentOptions agentOptions,
-    PipelogiqApiClient apiClient) : IStageHandler
+    PipelogiqApiClient apiClient,
+    IAgentLifecycleObserver? lifecycleObserver = null) : IStageHandler
 {
     private const int RateLimitRetryIntervalSeconds = 120;
     private const int RateLimitMaxRetries = 30;
@@ -70,14 +72,19 @@ public class AgentCriticHandler(
         }
         catch (NotSupportedException ex)
         {
+            if (!criticSettings.FailOpen) return StopAndRespond(context, "CRITIC_UNAVAILABLE", "The reviewer is unavailable; no proposed action was executed.");
             context.LogWarning($"Critic provider unavailable — approving by default [{ex.Message}]");
             return await ApproveAndScheduleAsync(pipelineId, proposal, context);
         }
 
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
+        if (await AgentBudgetGuard.IsExceededAsync(context, agentOptions, lifecycleObserver, ct))
+            return StopAndRespond(context, "BUDGET_EXCEEDED", "The agent stopped because the budget for this run was reached.");
+
         AgentCriticVerdict verdict;
         try
         {
-            verdict = await critic.ReviewAsync(originalMessage, history, proposal, tools, criticSettings);
+            verdict = await critic.ReviewAsync(originalMessage, history, proposal, tools, criticSettings, ct);
         }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
         {
@@ -85,8 +92,10 @@ public class AgentCriticHandler(
             return StageResult.RateLimitExceeded(
                 $"Critic provider rate limit reached. Retry scheduled in {RateLimitRetryIntervalSeconds} seconds.");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
+            if (!criticSettings.FailOpen) return StopAndRespond(context, "CRITIC_UNAVAILABLE", "The review failed; no proposed action was executed.");
             context.LogWarning($"Critic call failed — approving by default to keep loop moving [{ex.Message.ToLogPreview(400)}]");
             return await ApproveAndScheduleAsync(pipelineId, proposal, context);
         }
@@ -101,6 +110,7 @@ public class AgentCriticHandler(
         var nextRejectionCount = rejectionCount + 1;
         if (nextRejectionCount > criticSettings.MaxRejectionsPerStep)
         {
+            if (!criticSettings.FailOpen) return StopAndRespond(context, "CRITIC_REJECTED", "The reviewer rejected the proposal; no proposed action was executed.");
             context.LogWarning(
                 $"Critic rejection cap reached [cap={criticSettings.MaxRejectionsPerStep}] — approving proposal to make forward progress.");
             return await ApproveAndScheduleAsync(pipelineId, proposal, context, verdict.TokenUsage);
@@ -140,6 +150,8 @@ public class AgentCriticHandler(
                 return StageResult.Success(toolOutput, toolStages);
 
             case AgentThinkAction.NeedConfirmation when proposal.MutationsToConfirm?.Count > 0:
+                SetContextValue(context, AgentConstants.ApprovalDecisionConsumed, false);
+                SetContextValue(context, AgentConstants.PendingApprovalMutations, proposal.MutationsToConfirm);
                 history.Add(new AgentConversationTurn
                 {
                     Type = "confirmation_requested",
@@ -186,7 +198,7 @@ public class AgentCriticHandler(
 
         // Drop the pending proposal so the think handler does not re-review the same decision
         if (context.Payload != null)
-            context.Payload.Remove(AgentConstants.PendingProposal);
+            context.Payload[AgentConstants.PendingProposal] = null!;
 
         var feedbackBody = BuildCriticFeedbackBody(proposal, verdict);
         history.Add(new AgentConversationTurn
@@ -258,6 +270,16 @@ public class AgentCriticHandler(
         Options = new StageOptions { RunNextIfFailed = true },
     };
 
+    private static IStageResult StopAndRespond(IStageContext context, string code, string message)
+    {
+        ClearCriticState(context);
+        SetContextValue(context, AgentConstants.TerminalFailure, true);
+        SetContextValue(context, AgentConstants.TerminalFailureCode, code);
+        SetContextValue(context, "agent:directAnswer", message);
+        SetContextValue(context, AgentConstants.ResponderAppended, true);
+        return StageResult.TerminalError(message, code, [BuildResponderStage()]);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     /// <summary>Appends follow-up stages to the current pipeline. Overridable for tests.</summary>
@@ -269,9 +291,10 @@ public class AgentCriticHandler(
     private static void ClearCriticState(IStageContext context)
     {
         if (context.Payload == null) return;
-        context.Payload.Remove(AgentConstants.PendingProposal);
-        context.Payload.Remove(AgentConstants.CriticRejectionCount);
-        context.Payload.Remove(AgentConstants.LastCriticFeedback);
+        // Explicit resets also work against older servers that merge context upserts only.
+        context.Payload[AgentConstants.PendingProposal] = null!;
+        context.Payload[AgentConstants.CriticRejectionCount] = 0;
+        context.Payload[AgentConstants.LastCriticFeedback] = string.Empty;
     }
 
     private static void SetContextValue(IStageContext? context, string key, object value)
@@ -289,12 +312,13 @@ public class AgentCriticHandler(
 
         try
         {
-            var pipeline = await apiClient.GetPipelineAsync(pipelineId);
+            var pipeline = await apiClient.GetPipelineAsync(pipelineId, (context as IStageExecutionContext)?.CancellationToken ?? default);
             return pipeline?.Stages?.Any(s =>
                 s.Id > currentStageId.Value &&
                 (s.Status is "NotStarted" or "Pending") &&
                 (s.Name?.StartsWith("agent:", StringComparison.OrdinalIgnoreCase) ?? false)) ?? false;
         }
+        catch (OperationCanceledException) when ((context as IStageExecutionContext)?.CancellationToken.IsCancellationRequested == true) { throw; }
         catch
         {
             return false;

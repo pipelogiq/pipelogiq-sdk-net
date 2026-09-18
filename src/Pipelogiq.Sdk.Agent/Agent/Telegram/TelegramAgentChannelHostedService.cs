@@ -8,6 +8,8 @@ using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
 using System.Text;
+using System.Text.Json;
+using PipelogiqSDK.Contracts;
 
 namespace PipelogiqSDK.Agent.Telegram;
 
@@ -271,28 +273,28 @@ internal sealed class TelegramAgentChannelHostedService(
                 return true;
 
             case "/approve":
-            {
-                if (!TryParseStageId(args, out var stageId))
                 {
-                    await SendMessageSafelyAsync(chatId, "Usage: /approve <stageId>", ct);
+                    if (!TryParseStageReference(args, out var pipelineId, out var stageId))
+                    {
+                        await SendMessageSafelyAsync(chatId, "Usage: /approve <pipelineId>:<stageId>", ct);
+                        return true;
+                    }
+
+                    await HandleResumeStageCommandAsync(message, pipelineId, stageId, approved: true, rejectionReason: null, ct);
                     return true;
                 }
-
-                await HandleResumeStageCommandAsync(chatId, stageId, approved: true, rejectionReason: null, ct);
-                return true;
-            }
 
             case "/reject":
-            {
-                if (!TryParseRejectArgs(args, out var stageId, out var reason))
                 {
-                    await SendMessageSafelyAsync(chatId, "Usage: /reject <stageId> <reason>", ct);
+                    if (!TryParseRejectArgs(args, out var pipelineId, out var stageId, out var reason))
+                    {
+                        await SendMessageSafelyAsync(chatId, "Usage: /reject <pipelineId>:<stageId> <reason>", ct);
+                        return true;
+                    }
+
+                    await HandleResumeStageCommandAsync(message, pipelineId, stageId, approved: false, rejectionReason: reason, ct);
                     return true;
                 }
-
-                await HandleResumeStageCommandAsync(chatId, stageId, approved: false, rejectionReason: reason, ct);
-                return true;
-            }
 
             default:
                 await SendMessageSafelyAsync(chatId, "Unknown command. Use /help.", ct);
@@ -323,10 +325,11 @@ internal sealed class TelegramAgentChannelHostedService(
 
         var builder = AgentPipelineBuilderExtensions
             .CreateAiAgent(input, runnerOptions)
-            .AddKeyword("channel", "telegram")
-            .AddKeyword("agent", "true")
+            .AddLabel("channel", "telegram")
+            .AddLabel("agent", "true")
             .AddContextItem("telegramChatId", chatId)
-            .AddContextItem("telegramMessageId", message.MessageId);
+            .AddContextItem("telegramMessageId", message.MessageId)
+            .AddContextItem("telegramUserId", message.From?.Id ?? 0);
 
         if (!string.IsNullOrWhiteSpace(message.From?.Username))
             builder.AddContextItem("telegramUsername", message.From.Username!);
@@ -341,14 +344,24 @@ internal sealed class TelegramAgentChannelHostedService(
     }
 
     private async Task HandleResumeStageCommandAsync(
-        long chatId,
+        TelegramMessage message,
+        int pipelineId,
         int stageId,
         bool approved,
         string? rejectionReason,
         CancellationToken ct)
     {
+        var chatId = message.Chat!.Id;
         try
         {
+            // Stage IDs alone are not ownership proofs. Fetch the caller-supplied pipeline
+            // through the application-scoped API and require immutable chat + sender bindings.
+            var pipeline = await apiClient.GetPipelineAsync(pipelineId, ct);
+            if (!CanApprove(pipeline, pipelineId, stageId, message))
+            {
+                await SendMessageSafelyAsync(chatId, "This approval request is unavailable or belongs to another user or chat.", ct);
+                return;
+            }
             await apiClient.ResumeStageApprovalAsync(stageId, approved, rejectionReason, ct);
             var confirmation = approved
                 ? $"Approved stage {stageId}."
@@ -397,34 +410,49 @@ internal sealed class TelegramAgentChannelHostedService(
         args = firstSpace < 0 ? string.Empty : text[(firstSpace + 1)..].Trim();
     }
 
-    private static bool TryParseStageId(string args, out int stageId)
+    internal static bool CanApprove(PipelineResponse? pipeline, int pipelineId, int stageId, TelegramMessage message)
     {
-        stageId = default;
-        if (string.IsNullOrWhiteSpace(args))
+        if (pipeline == null || pipeline.Id != pipelineId || message.From == null || message.From.IsBot || message.Chat == null)
             return false;
-
-        var token = args.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-        return int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out stageId);
+        var stages = pipeline.Stages?.Where(x => x.Id == stageId).ToList();
+        if (stages?.Count != 1) return false;
+        var stage = stages[0];
+        if (stage == null || stage.PipelineId != pipelineId || stage.StageHandlerName != AgentConstants.ConfirmationHandlerName ||
+            !(stage.Status is "WaitingForApproval" or "waiting_for_approval" or "AwaitingApproval" or "WaitingApproval"))
+            return false;
+        var route = ReadContext<AgentReplyTarget>(pipeline, AgentConstants.ReplyTarget);
+        return route != null &&
+            (string.Equals(route.Channel, "telegram", StringComparison.OrdinalIgnoreCase) || string.Equals(route.Channel, "tg", StringComparison.OrdinalIgnoreCase)) &&
+            long.TryParse(route.Address, NumberStyles.Integer, CultureInfo.InvariantCulture, out var routeChat) &&
+            routeChat == message.Chat.Id &&
+            ReadContext<long?>(pipeline, "telegramChatId") == message.Chat.Id &&
+            ReadContext<long?>(pipeline, "telegramUserId") is { } expectedUser && expectedUser > 0 && expectedUser == message.From.Id;
     }
 
-    private static bool TryParseRejectArgs(string args, out int stageId, out string reason)
+    private static T? ReadContext<T>(PipelineResponse pipeline, string key)
     {
-        stageId = default;
+        var items = pipeline.PipelineContextItems?.Where(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (items?.Count != 1 || items[0].IsSensitive || items[0].IsDeleted) return default;
+        try { return JsonSerializer.Deserialize<T>(items[0].Value, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }); }
+        catch (JsonException) { return default; }
+    }
+
+    private static bool TryParseStageReference(string text, out int pipelineId, out int stageId)
+    {
+        pipelineId = stageId = 0;
+        var pieces = text.Trim().Split(':');
+        return pieces.Length == 2 && int.TryParse(pieces[0], NumberStyles.None, CultureInfo.InvariantCulture, out pipelineId) &&
+            int.TryParse(pieces[1], NumberStyles.None, CultureInfo.InvariantCulture, out stageId) && pipelineId > 0 && stageId > 0;
+    }
+
+    private static bool TryParseRejectArgs(string args, out int pipelineId, out int stageId, out string reason)
+    {
+        pipelineId = stageId = 0;
         reason = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(args))
-            return false;
-
-        var firstSpace = args.IndexOf(' ');
-        var idToken = firstSpace < 0 ? args : args[..firstSpace];
-        if (!int.TryParse(idToken, NumberStyles.Integer, CultureInfo.InvariantCulture, out stageId))
-            return false;
-
-        reason = firstSpace < 0 ? "Rejected from Telegram." : args[(firstSpace + 1)..].Trim();
-        if (string.IsNullOrWhiteSpace(reason))
-            reason = "Rejected from Telegram.";
-
-        return true;
+        var split = args.IndexOf(' ');
+        if (split <= 0 || !TryParseStageReference(args[..split], out pipelineId, out stageId)) return false;
+        reason = args[(split + 1)..].Trim();
+        return reason.Length > 0;
     }
 
     private static string BuildHelpMessage()
@@ -433,8 +461,8 @@ internal sealed class TelegramAgentChannelHostedService(
 Send any text message to start an AI agent pipeline.
 
 Commands:
-/approve <stageId>
-/reject <stageId> <reason>
+/approve <pipelineId>:<stageId>
+/reject <pipelineId>:<stageId> <reason>
 /help
 """;
     }

@@ -14,6 +14,7 @@ internal static class AgentConstants
     public const string ApprovalDecision = "agent:approved";
     public const string ApprovalDecisionConsumed = "agent:approvalDecisionConsumed";
     public const string RejectionReason = "agent:rejectionReason";
+    public const string PendingApprovalMutations = "agent:pendingApprovalMutations";
     public const string ApprovedMutations = "agent:approvedMutations";
     public const string FinalResponse = "agent:finalResponse";
     public const string PendingNotification = "agent:pendingNotification";

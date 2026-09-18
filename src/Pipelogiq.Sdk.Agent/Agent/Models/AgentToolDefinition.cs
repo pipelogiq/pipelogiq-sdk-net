@@ -89,7 +89,7 @@ public class AgentToolDefinition
 
     /// <summary>
     /// Optional human-friendly message shown to the user when this tool is about to be called.
-    /// Overrides <see cref="AgentProgressOptions.ToolCallMessage"/> for this specific tool.
+    /// Overrides <see cref="PipelogiqSDK.Agent.Configuration.AgentProgressOptions.ToolCallMessage"/> for this specific tool.
     /// </summary>
     public string? ProgressMessage { get; set; }
 

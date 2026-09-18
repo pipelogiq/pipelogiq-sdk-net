@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Contracts;
@@ -11,68 +12,18 @@ namespace PipelogiqSDK.Builders;
 /// Base class for SDK builders with shared API key, keywords, and context handling.
 /// </summary>
 /// <typeparam name="TSelf">Concrete builder type.</typeparam>
-public abstract class BaseBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
+public abstract class BaseBuilder<TSelf> : MetadataBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
 {
     private const string TraceparentKey = "traceparent";
     private const string TracestateKey = "tracestate";
     private const string OutboundActivityName = "pipelogiq.pipeline.send";
     private static readonly ActivitySource OutboundActivitySource = new("PipelogiqSDK");
 
-    /// <summary>
-    /// API key used for request execution.
-    /// </summary>
-    protected string? ApiKey;
-
-    /// <summary>
-    /// Keyword collection attached to outbound payloads.
-    /// </summary>
-    protected readonly List<KeywordDto> Keywords = new();
-
-    /// <summary>
-    /// Context items attached to outbound payloads.
-    /// </summary>
+    /// <summary>Context values accumulated for pipeline creation.</summary>
     protected readonly List<ContextItem> ContextItems = new();
 
-    /// <summary>
-    /// API client used by builders.
-    /// </summary>
-    protected PipelogiqApiClient ApiClient;
-
-    /// <summary>
-    /// Initializes builder with explicit runner options.
-    /// </summary>
-    /// <param name="options">Runner options. Pass the same instance registered via AddPipelogiq().</param>
-    protected BaseBuilder(PipelogiqRunnerOptions? options = null)
-    {
-        // Fall back to the startup-time singleton so that builders constructed with `new PipelineBuilder()`
-        // (outside DI) still work. The global context is internal and set-once — this is safe.
-        var runnerOptions = options ?? GlobalRunnerContext.Options ?? new PipelogiqRunnerOptions();
-        ApiKey = runnerOptions.ApiKey;
-        ApiClient = new PipelogiqApiClient(runnerOptions);
-    }
-
-    /// <summary>
-    /// Overrides API key for this builder instance.
-    /// </summary>
-    /// <param name="apiKey">API key value.</param>
-    /// <returns>Current builder instance.</returns>
-    public TSelf SetApiKey(string apiKey)
-    {
-        ApiKey = apiKey;
-        return (TSelf)this;
-    }
-
-    /// <summary>
-    /// Adds a keyword to outbound payload.
-    /// </summary>
-    /// <param name="key">Keyword key.</param>
-    /// <param name="value">Keyword value.</param>
-    /// <returns>Current builder instance.</returns>
-    public TSelf AddKeyword(string key, string value)
-    {
-        Keywords.Add(new KeywordDto { Key = key, Value = value });
-        return (TSelf)this;
-    }
+    /// <summary>Initializes pipeline metadata and transport from explicit options or the deprecated single-application fallback.</summary>
+    protected BaseBuilder(PipelogiqRunnerOptions? options = null) : base(options) { }
 
     /// <summary>
     /// Adds a context item to outbound payload.
@@ -80,7 +31,7 @@ public abstract class BaseBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
     /// <param name="key">Context key.</param>
     /// <param name="value">Context value.</param>
     /// <returns>Current builder instance.</returns>
-    public TSelf AddContextItem(string key, object value)
+    public virtual TSelf AddContextItem(string key, object value)
     {
         return AddContextItemCore(key, value, isSensitive: false);
     }
@@ -92,7 +43,7 @@ public abstract class BaseBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
     /// <param name="key">Context key.</param>
     /// <param name="value">Context value.</param>
     /// <returns>Current builder instance.</returns>
-    public TSelf AddSensitiveContextItem(string key, object value)
+    public virtual TSelf AddSensitiveContextItem(string key, object value)
     {
         return AddContextItemCore(key, value, isSensitive: true);
     }
@@ -166,6 +117,8 @@ public abstract class BaseBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
 
     private TSelf AddContextItemCore(string key, object value, bool isSensitive)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(value);
         ContextItems.Add(new ContextItem
         {
             Key = key,
@@ -176,17 +129,4 @@ public abstract class BaseBuilder<TSelf> where TSelf : BaseBuilder<TSelf>
         return (TSelf)this;
     }
 
-    /// <summary>
-    /// Resolves API key from builder and global context.
-    /// </summary>
-    /// <returns>Non-empty API key.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when API key is not configured.</exception>
-    protected string RequireApiKey()
-    {
-        ApiKey ??= GlobalRunnerContext.Token ?? GlobalRunnerContext.Options?.ApiKey;
-        if (string.IsNullOrWhiteSpace(ApiKey))
-            throw new InvalidOperationException("API key is required to call Pipelogiq API.");
-
-        return ApiKey!;
-    }
 }

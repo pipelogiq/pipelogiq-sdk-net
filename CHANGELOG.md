@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-09-18
+
+### Changed
+
+- Prepare all seven SDK packages as `0.5.0`, without a prerelease suffix, aligned with Pipelogiq server and Java SDK `0.5.0`.
+- Validate release tags, NuGet package metadata, internal dependency versions and the exact seven-package set before publication.
+- Add a protected manual NuGet Trusted Publishing workflow gated by full CI, exact-tag ancestry and verified artifact hashes; explicitly scope first publication to the six new SDK package IDs.
+- Select the .NET 8 SDK with `global.json`, verify assembly versions in the packaged consumer, and maintain English public migration/context guides with an English index for preserved Russian audit records.
+- Correct strict request contracts, per-client authentication and stable/safe schedule definitions.
+- Replace preferred keyword terminology with labels; retain deprecated wire-compatible aliases.
+- Apply context deltas/deletions, sensitive propagation, scoped handlers, input validation and safe logging.
+- Harden HTTP/AMQP delivery, leases, confirmations, consumer recovery and bounded shutdown.
+- Correct agent approvals, tool policy/references, critic/planning/budgets, stores and production-handler test harness.
+- Correct Anthropic cache cost accounting: uncached `input_tokens` must not have cache-read tokens subtracted again.
+- Build every example, update vulnerable telemetry dependencies, add repeated broker/store/server integration checks and packaged-consumer verification.
+
+### Upgrade notes
+
+Deploy the matching server and database changes first; rebuild consumers. See [behavior changes and limits](docs/hardening-migration.md) and [release notes](docs/releases/RELEASE_NOTES_v0.5.0.md). Historical SDK Lab reports for `0.5.0-lab.20260916.2` identify those packages and are not verification reports for `0.5.0`.
+
 ## [0.5.0-preview.1] - 2026-09-07
 
 ### Changed
@@ -413,7 +433,8 @@ Requires Pipelogiq server `v0.5.0-preview.1` or later.
 
 > This is an early preview release. APIs may change.
 
-[Unreleased]: https://github.com/pipelogiq/pipelogiq-sdk-net/compare/v0.3.2-preview.5...HEAD
+[Unreleased]: https://github.com/pipelogiq/pipelogiq-sdk-net/compare/v0.5.0...HEAD
+[0.5.0]: docs/releases/RELEASE_NOTES_v0.5.0.md
 [0.4.0-preview.1]: https://github.com/pipelogiq/pipelogiq-sdk-net/releases/tag/v0.4.0-preview.1
 [0.3.2-preview.5]: https://github.com/pipelogiq/pipelogiq-sdk-net/releases/tag/v0.3.2-preview.5
 [0.3.2-preview.4]: https://github.com/pipelogiq/pipelogiq-sdk-net/compare/v0.3.2-preview.3...v0.3.2-preview.4

@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Pipelogiq.Sdk/PipelogiqSDK.csproj" />
+    <ProjectReference Include="../../src/Pipelogiq.Sdk.Agent/PipelogiqSDK.Agent.csproj" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
   </ItemGroup>
 </Project>

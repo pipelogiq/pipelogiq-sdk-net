@@ -42,6 +42,15 @@ public class PipelineDto
     /// </summary>
     public List<KeywordDto>? PipelineKeywords { get; set; }
 
+    /// <summary>Classification labels; aliases the existing PipelineKeywords wire representation.</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<LabelDto>? Labels
+    {
+        get => PipelineKeywords;
+        set => PipelineKeywords = value?.Select(label => label as KeywordDto ?? new KeywordDto { Key = label.Key, Value = label.Value }).ToList();
+    }
+
     /// <summary>
     /// Gets or sets pipeline context items.
     /// </summary>

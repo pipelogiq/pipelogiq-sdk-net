@@ -1,0 +1,132 @@
+name: Release NuGet
+
+on:
+  push:
+    tags: ['v0.5.0']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag already present on main
+        type: choice
+        options: ['v0.5.0']
+        default: 'v0.5.0'
+        required: true
+      publish:
+        description: Publish verified packages after protected-environment approval
+        type: boolean
+        default: false
+      bootstrap_new_package_ids:
+        description: Permit first publication of the six documented new SDK package IDs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuget-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check exact tag, clean checkout and main ancestry
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 scripts/release-workflow.py preflight --tag "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
+
+  verify:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+
+  package:
+    needs: [preflight, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Pack the verified release commit
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          dotnet restore PipelogiqSdk.sln
+          dotnet pack PipelogiqSdk.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true -o artifacts/nuget-release
+          python3 scripts/release-workflow.py prepare --tag "$RELEASE_TAG" --packages artifacts/nuget-release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nuget-${{ needs.preflight.outputs.tag }}-${{ needs.preflight.outputs.commit }}
+          path: artifacts/nuget-release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    if: github.repository == 'pipelogiq/pipelogiq-sdk-net' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: [preflight, verify, package]
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify required environment reviewers before requesting a NuGet credential
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-workflow.py environment --tag "$RELEASE_TAG"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nuget-${{ needs.preflight.outputs.tag }}-${{ needs.preflight.outputs.commit }}
+          path: artifacts/nuget-release
+      - name: Revalidate package bytes and permitted package IDs
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          ALLOW_NEW_IDS: ${{ inputs.bootstrap_new_package_ids && 'true' || 'false' }}
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          test -n "$NUGET_USER" || { echo 'Configure NUGET_USER in the protected nuget environment.' >&2; exit 1; }
+          args=()
+          if [[ "$ALLOW_NEW_IDS" == true ]]; then args+=(--allow-new-package-ids); fi
+          python3 scripts/release-workflow.py registry --tag "$RELEASE_TAG" --packages artifacts/nuget-release "${args[@]}"
+      - name: Exchange GitHub OIDC for a short-lived NuGet credential
+        id: login
+        uses: NuGet/login@ebc737b6fc418a6ca0073cf116ec8dc156d8b81e # v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Publish the verified artifacts
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          ALLOW_NEW_IDS: ${{ inputs.bootstrap_new_package_ids && 'true' || 'false' }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$ALLOW_NEW_IDS" == true ]]; then args+=(--allow-new-package-ids); fi
+          python3 scripts/release-workflow.py publish --tag "$RELEASE_TAG" --packages artifacts/nuget-release "${args[@]}"

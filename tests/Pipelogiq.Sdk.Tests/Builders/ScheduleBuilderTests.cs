@@ -18,7 +18,7 @@ public sealed class ScheduleBuilderTests
             .WithOverlapPolicy(OverlapPolicy.Skip)
             .Catchup(CatchupPolicy.None)
             .Jitter(TimeSpan.FromSeconds(15))
-            .AddKeyword("owner", "tiqet")
+            .AddLabel("owner", "tiqet")
             .Build();
 
         Assert.Equal("Cron", request.Kind);

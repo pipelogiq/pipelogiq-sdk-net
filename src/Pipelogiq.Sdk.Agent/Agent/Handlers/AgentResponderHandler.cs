@@ -13,12 +13,16 @@ public class AgentResponderHandler(
     ILlmPlanner llmPlanner,
     IAgentNotificationRouter? notificationRouter = null,
     IAgentSessionStore? sessionStore = null,
-    IAgentLifecycleObserver? lifecycleObserver = null) : IStageHandler
+    IAgentLifecycleObserver? lifecycleObserver = null,
+    AgentOptions? agentOptions = null) : IStageHandler
 {
     /// <inheritdoc />
     public async Task<IStageResult> ExecuteAsync(IStageContext? context = null)
     {
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
         var originalMessage = context.TryGetValue<string>(AgentConstants.OriginalMessage) ?? string.Empty;
+
+        await AgentBudgetGuard.IsExceededAsync(context, agentOptions, lifecycleObserver, ct);
 
         // Check if there's a direct answer (no tool calls needed or rejection message)
         var directAnswer = context.TryGetValue<string>("agent:directAnswer");
@@ -39,7 +43,7 @@ public class AgentResponderHandler(
             if (toolResults.Count > 0)
             {
                 using var _ = AgentLlmRuntime.PushRunOverrides(AgentLlmRuntime.GetRunOverrides(context));
-                var synthResult = await llmPlanner.SynthesizeAsync(originalMessage, toolResults);
+                var synthResult = await llmPlanner.SynthesizeAsync(originalMessage, toolResults, ct);
                 responseText = synthResult.Text;
                 synthUsage = synthResult.TokenUsage;
                 AgentUsageContextHelper.RecordLlmCall(context, synthUsage);
@@ -50,6 +54,7 @@ public class AgentResponderHandler(
             }
         }
 
+        StoreFallbackResponse(context, responseText); // Always retain a machine-readable final answer.
         var result = await SendOrFallbackAsync(context, responseText);
         var output = AgentUsageContextHelper.BuildStageOutput(
             result.Result,
@@ -77,8 +82,9 @@ public class AgentResponderHandler(
                     FinalResponse = responseText.Length > 500 ? responseText[..500] + "…" : responseText,
                     ToolCallCount = toolResults?.Count ?? 0,
                     EstimatedCostUsd = costUsd,
-                });
+                }, ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch
             {
                 // Observer errors are intentionally swallowed — they must never affect agent flow
@@ -109,10 +115,8 @@ public class AgentResponderHandler(
         var sessionId = context.TryGetValue<string>(AgentConstants.SessionId);
         if (string.IsNullOrEmpty(sessionId)) return;
 
-        // awaitingReply = true  → agent asked a question, keep session so the
-        //                          next user message continues the conversation.
-        // awaitingReply = false → task completed (or not set), clear the session
-        //                          so the next message starts completely fresh.
+        // Keep history for cross-pipeline continuity. Explicit ClearAsync starts a new topic;
+        // expiry is measured from the last save, not the last read.
         var history = context.TryGetValue<List<AgentConversationTurn>>(AgentConstants.ConversationHistory)
                       ?? new List<AgentConversationTurn>();
 
@@ -128,7 +132,7 @@ public class AgentResponderHandler(
 
         context?.LogInfo(
             $"Persisting agent session history [sessionId={sessionId}, existingTurns={history.Count}, savedTurns={toSave.Count}, historyTypes={string.Join(">", toSave.Select(x => x.Type).TakeLast(8))}]");
-        await sessionStore.SaveAsync(sessionId, toSave);
+        await sessionStore.SaveAsync(sessionId, toSave, (context as IStageExecutionContext)?.CancellationToken ?? default);
         context?.LogInfo($"Agent session history persisted [sessionId={sessionId}]");
     }
 
@@ -147,7 +151,7 @@ public class AgentResponderHandler(
             Type = "response",
             Message = message,
             PipelineId = context?.PipelineId,
-        });
+        }, (context as IStageExecutionContext)?.CancellationToken ?? default);
 
         if (dispatch.Delivered)
         {

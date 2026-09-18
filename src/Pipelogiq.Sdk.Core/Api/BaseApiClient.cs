@@ -1,247 +1,125 @@
 using System.Net.Http.Headers;
 using System.Text;
+
 using Newtonsoft.Json;
 
 namespace PipelogiqSDK.Api;
 
-/// <summary>
-/// Base HTTP API client with JSON serialization helpers.
-/// </summary>
-public abstract class BaseApiClient
+/// <summary>Reusable HTTP transport with request-scoped authentication and cancellation.</summary>
+public abstract class BaseApiClient : IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsClient;
     private readonly string _baseUrl;
-
-    /// <summary>
-    /// Initializes a client over an externally managed <see cref="HttpClient"/>, typically
-    /// one supplied by <c>IHttpClientFactory</c>. The caller owns the client's lifetime.
-    /// </summary>
-    /// <param name="httpClient">Configured HTTP client.</param>
-    /// <param name="baseUrl">Base API URL.</param>
-    /// <param name="apiKey">Optional API key.</param>
-    protected BaseApiClient(HttpClient httpClient, string baseUrl, string? apiKey = null)
-    {
-        ArgumentNullException.ThrowIfNull(httpClient);
-        _httpClient = httpClient;
-        _baseUrl = baseUrl.TrimEnd('/');
-        ApplyDefaultHeaders(apiKey);
-    }
-
-    /// <summary>
-    /// Initializes a self-contained client. Connections come from a process-wide pooled
-    /// handler, so constructing many clients does not exhaust sockets, and pooled
-    /// connections are recycled every two minutes so DNS changes are picked up.
-    /// </summary>
-    /// <param name="baseUrl">Base API URL.</param>
-    /// <param name="apiKey">Optional API key.</param>
-    /// <param name="handler">Optional HTTP message handler; when supplied the client owns it.</param>
-    /// <param name="allowInsecureServerCertificate">Development only: accept any TLS certificate.</param>
-    /// <param name="timeout">Per-request timeout; defaults to 30 seconds.</param>
-    protected BaseApiClient(
-        string baseUrl,
-        string? apiKey = null,
-        HttpMessageHandler? handler = null,
-        bool allowInsecureServerCertificate = false,
-        TimeSpan? timeout = null)
-    {
-        _baseUrl = baseUrl.TrimEnd('/');
-        _httpClient = handler is null
-            ? new HttpClient(SharedHandler(allowInsecureServerCertificate), disposeHandler: false)
-            : new HttpClient(handler);
-        _httpClient.Timeout = timeout ?? TimeSpan.FromSeconds(30);
-        ApplyDefaultHeaders(apiKey);
-    }
-
-    private void ApplyDefaultHeaders(string? apiKey)
-    {
-        _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        if (!string.IsNullOrWhiteSpace(apiKey))
-            _httpClient.DefaultRequestHeaders.Add("X-API-Key", apiKey);
-    }
-
+    private readonly string? _apiKey;
+    private readonly TimeSpan _timeout;
+    private string? _bearerToken;
     private static readonly Lazy<HttpMessageHandler> SecureHandler = new(() => CreateHandler(false));
     private static readonly Lazy<HttpMessageHandler> InsecureHandler = new(() => CreateHandler(true));
 
-    private static HttpMessageHandler SharedHandler(bool allowInsecureServerCertificate)
-        => allowInsecureServerCertificate ? InsecureHandler.Value : SecureHandler.Value;
+    /// <summary>The caller owns an externally supplied client. Its own timeout is an additional upper bound.</summary>
+    protected BaseApiClient(HttpClient httpClient, string baseUrl, string? apiKey = null, TimeSpan? timeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            throw new ArgumentException("An absolute HTTP or HTTPS API URL is required.", nameof(baseUrl));
+        _httpClient = httpClient;
+        _baseUrl = baseUrl.TrimEnd('/');
+        _apiKey = apiKey;
+        _timeout = timeout ?? TimeSpan.FromSeconds(30);
+        if (_timeout != Timeout.InfiniteTimeSpan && (_timeout <= TimeSpan.Zero || _timeout.TotalMilliseconds > uint.MaxValue - 1))
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive or infinite.");
+    }
+
+    /// <summary>Creates an owned client on a shared connection pool, or an owned supplied handler.</summary>
+    protected BaseApiClient(string baseUrl, string? apiKey = null, HttpMessageHandler? handler = null,
+        bool allowInsecureServerCertificate = false, TimeSpan? timeout = null)
+        : this(new HttpClient(handler ?? (allowInsecureServerCertificate ? InsecureHandler.Value : SecureHandler.Value),
+            disposeHandler: handler != null)
+        { Timeout = Timeout.InfiniteTimeSpan }, baseUrl, apiKey, timeout)
+    {
+        _ownsClient = true;
+    }
 
     private static HttpMessageHandler CreateHandler(bool allowInsecureServerCertificate)
     {
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            UseCookies = false,
+            AllowAutoRedirect = false,
         };
         if (allowInsecureServerCertificate)
-        {
             handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
-        }
         return handler;
     }
 
-    /// <summary>
-    /// Sets bearer token for outgoing requests.
-    /// </summary>
-    /// <param name="token">Bearer token value.</param>
-    protected void SetBearerToken(string token)
-    {
-        _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-    }
+    /// <summary>Sets an explicit bearer token for this API client only.</summary>
+    protected void SetBearerToken(string token) => _bearerToken = token;
 
-    /// <summary>
-    /// Sends GET request and deserializes JSON response.
-    /// </summary>
-    /// <typeparam name="T">Target response type.</typeparam>
-    /// <param name="requestUri">Relative request URI.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <param name="headers">Optional request headers.</param>
-    /// <returns>Deserialized response body.</returns>
-    protected async Task<T> GetAsync<T>(
-        string requestUri,
-        CancellationToken ct = default,
+    /// <summary>Sends a GET request and deserializes its JSON response.</summary>
+    protected Task<T> GetAsync<T>(string requestUri, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? headers = null)
-    {
-        using var request = BuildRequest(HttpMethod.Get, requestUri, content: null, headers);
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureSuccess(response);
-        var responseData = await response.Content.ReadAsStringAsync(ct);
-        return JsonConvert.DeserializeObject<T>(responseData)!;
-    }
+        => SendAsync<T>(HttpMethod.Get, requestUri, null, ct, headers);
 
-    /// <summary>
-    /// Sends POST request with JSON payload and deserializes JSON response.
-    /// </summary>
-    /// <typeparam name="T">Target response type.</typeparam>
-    /// <param name="requestUri">Relative request URI.</param>
-    /// <param name="content">Payload object.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <param name="headers">Optional request headers.</param>
-    /// <returns>Deserialized response body.</returns>
-    protected async Task<T> PostAsync<T>(
-        string requestUri,
-        object content,
-        CancellationToken ct = default,
+    /// <summary>Sends a JSON POST request with an optional extra timeout budget, and deserializes its response.</summary>
+    protected Task<T> PostAsync<T>(string requestUri, object content, CancellationToken ct = default,
+        IReadOnlyDictionary<string, string>? headers = null, TimeSpan? additionalTimeout = null)
+        => SendAsync<T>(HttpMethod.Post, requestUri, content, ct, headers, additionalTimeout);
+
+    /// <summary>Sends a JSON POST request whose success response body is ignored.</summary>
+    protected async Task PostAsync(string requestUri, object content, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? headers = null)
-    {
-        var payload = new StringContent(SdkJsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
-        using var request = BuildRequest(HttpMethod.Post, requestUri, payload, headers);
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureSuccess(response);
-        var responseData = await response.Content.ReadAsStringAsync(ct);
-        return JsonConvert.DeserializeObject<T>(responseData)!;
-    }
+        => await SendAsync<object?>(HttpMethod.Post, requestUri, content, ct, headers, readResponse: false);
 
-    /// <summary>
-    /// Sends POST request with JSON payload.
-    /// </summary>
-    /// <param name="requestUri">Relative request URI.</param>
-    /// <param name="content">Payload object.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <param name="headers">Optional request headers.</param>
-    protected async Task PostAsync(
-        string requestUri,
-        object content,
-        CancellationToken ct = default,
+    /// <summary>Sends a JSON PUT request and deserializes its response.</summary>
+    protected Task<T> PutAsync<T>(string requestUri, object content, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? headers = null)
-    {
-        var payload = new StringContent(SdkJsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
-        using var request = BuildRequest(HttpMethod.Post, requestUri, payload, headers);
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureSuccess(response);
-    }
+        => SendAsync<T>(HttpMethod.Put, requestUri, content, ct, headers);
 
-    /// <summary>
-    /// Sends PUT request with JSON payload and deserializes JSON response.
-    /// </summary>
-    /// <typeparam name="T">Target response type.</typeparam>
-    /// <param name="requestUri">Relative request URI.</param>
-    /// <param name="content">Payload object.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <param name="headers">Optional request headers.</param>
-    /// <returns>Deserialized response body.</returns>
-    protected async Task<T> PutAsync<T>(
-        string requestUri,
-        object content,
-        CancellationToken ct = default,
+    /// <summary>Sends a DELETE request whose success response body is ignored.</summary>
+    protected async Task DeleteAsync(string requestUri, CancellationToken ct = default,
         IReadOnlyDictionary<string, string>? headers = null)
+        => await SendAsync<object?>(HttpMethod.Delete, requestUri, null, ct, headers, readResponse: false);
+
+    private async Task<T> SendAsync<T>(HttpMethod method, string requestUri, object? content, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? headers, TimeSpan? additionalTimeout = null, bool readResponse = true)
     {
-        var payload = new StringContent(SdkJsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
-        using var request = BuildRequest(HttpMethod.Put, requestUri, payload, headers);
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureSuccess(response);
-        var responseData = await response.Content.ReadAsStringAsync(ct);
-        return JsonConvert.DeserializeObject<T>(responseData)!;
-    }
-
-    /// <summary>
-    /// Sends DELETE request.
-    /// </summary>
-    /// <param name="requestUri">Relative request URI.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <param name="headers">Optional request headers.</param>
-    protected async Task DeleteAsync(
-        string requestUri,
-        CancellationToken ct = default,
-        IReadOnlyDictionary<string, string>? headers = null)
-    {
-        using var request = BuildRequest(HttpMethod.Delete, requestUri, content: null, headers);
-        using var response = await _httpClient.SendAsync(request, ct);
-        await EnsureSuccess(response);
-    }
-
-    private string BuildUrl(string requestUri) => $"{_baseUrl}/{requestUri.TrimStart('/')}";
-
-    private HttpRequestMessage BuildRequest(
-        HttpMethod method,
-        string requestUri,
-        HttpContent? content,
-        IReadOnlyDictionary<string, string>? headers)
-    {
-        var request = new HttpRequestMessage(method, BuildUrl(requestUri));
-        if (content is not null)
-            request.Content = content;
-
-        if (headers is null)
-            return request;
-
-        foreach (var (key, value) in headers)
+        ct.ThrowIfCancellationRequested();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (_timeout != Timeout.InfiniteTimeSpan)
         {
-            if (string.IsNullOrWhiteSpace(value))
-                continue;
-
-            if (!request.Headers.TryAddWithoutValidation(key, value))
-                request.Content?.Headers.TryAddWithoutValidation(key, value);
+            var budget = _timeout + (additionalTimeout ?? TimeSpan.Zero);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Min(budget.TotalMilliseconds, uint.MaxValue - 1)));
         }
+        using var request = new HttpRequestMessage(method, $"{_baseUrl}/{requestUri.TrimStart('/')}");
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        // An empty explicit header also suppresses an unrelated default on a caller-owned HttpClient.
+        request.Headers.TryAddWithoutValidation("X-API-Key", _apiKey ?? string.Empty);
+        request.Headers.TryAddWithoutValidation("Authorization", string.IsNullOrWhiteSpace(_bearerToken) ? string.Empty : $"Bearer {_bearerToken}");
+        if (headers != null)
+            foreach (var (key, value) in headers)
+            {
+                request.Headers.Remove(key);
+                request.Headers.TryAddWithoutValidation(key, value);
+            }
+        if (content != null)
+            request.Content = new StringContent(SdkJsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
 
-        return request;
+        using var response = await _httpClient.SendAsync(request, timeout.Token).ConfigureAwait(false);
+        var body = readResponse || !response.IsSuccessStatusCode
+            ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false) : string.Empty;
+        if (!response.IsSuccessStatusCode)
+            throw new PipelogiqApiException(response.StatusCode, body);
+        if (!readResponse || response.StatusCode == System.Net.HttpStatusCode.NoContent || string.IsNullOrWhiteSpace(body))
+            return default!;
+        return JsonConvert.DeserializeObject<T>(body)!;
     }
 
-    private static async Task EnsureSuccess(HttpResponseMessage response)
+    /// <summary>Disposes only the client and handler owned by this instance.</summary>
+    public void Dispose()
     {
-        if (response.IsSuccessStatusCode)
-            return;
-
-        var headers = new StringBuilder();
-
-        foreach (var header in response.Headers)
-        {
-            headers.AppendLine($"{header.Key}: {string.Join(", ", header.Value)}");
-        }
-
-        foreach (var header in response.Content.Headers)
-        {
-            headers.AppendLine($"{header.Key}: {string.Join(", ", header.Value)}");
-        }
-
-        var responseData = await response.Content.ReadAsStringAsync();
-
-        var errorMessage = $"""
-Request failed with status code {(int)response.StatusCode} ({response.StatusCode})
-Headers:
-{headers}
-Body:
-{responseData}
-""";
-
-        throw new HttpRequestException(errorMessage, null, response.StatusCode);
+        if (_ownsClient) _httpClient.Dispose();
+        GC.SuppressFinalize(this);
     }
 }

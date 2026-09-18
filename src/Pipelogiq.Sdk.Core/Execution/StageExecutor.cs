@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Text.Json;
+
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Contracts;
 using PipelogiqSDK.StageHelper;
@@ -29,8 +32,20 @@ public class StageExecutor(IServiceProvider serviceProvider)
     /// <returns>Stage execution result.</returns>
     public async Task<IStageResult> ExecuteStageHandlerAsync(StageExecutionData data)
     {
-        var handler = ResolveHandler(data);
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.HandlerInstance is not null)
+            return await ExecuteAsync(data, data.HandlerInstance);
+        if (data.HandlerType is null)
+            throw new InvalidOperationException("Stage handler is not provided.");
+        await using var scope = serviceProvider.CreateAsyncScope();
+        return await ExecuteAsync(data, scope.ServiceProvider.GetRequiredService(data.HandlerType));
+    }
+
+    private static async Task<IStageResult> ExecuteAsync(StageExecutionData data, object handler)
+    {
+        data.CancellationToken.ThrowIfCancellationRequested();
         var stageContext = BuildStageContext(data);
+        var initial = PayloadConverter.Snapshot(stageContext.Payload, data.ContextItems);
         var previousActivity = Activity.Current;
         Activity? activity = null;
 
@@ -40,11 +55,21 @@ public class StageExecutor(IServiceProvider serviceProvider)
             WriteTraceContextToPayload(stageContext, activity);
 
             var result = await InvokeHandlerAsync(handler, data, stageContext);
-            activity?.SetStatus(ActivityStatusCode.Ok);
+            data.CancellationToken.ThrowIfCancellationRequested();
+            activity?.SetStatus(result.IsSuccess ? ActivityStatusCode.Ok : ActivityStatusCode.Error);
+            activity?.SetTag("pipelogiq.stage.success", result.IsSuccess);
+            if (!result.IsSuccess) activity?.SetTag("pipelogiq.error.code", result.ErrorCode);
             WriteTraceContextToPayload(stageContext, activity);
 
-            result.ContextItems = PayloadConverter.ToContextItems(stageContext.Payload, data.ContextItems);
-            result.Logs = stageContext.Logger?.Logs;
+            result.ContextItems = PayloadConverter.CreatePatch(initial, stageContext, result.ContextItems);
+            if (stageContext.Logger is not null)
+            {
+                // Log entries returned by the handler and context logging share one collector.
+                var collected = stageContext.Logger.Logs;
+                if (result.Logs is not null)
+                    stageContext.Logger.AddRange(result.Logs.Where(entry => !collected.Contains(entry)));
+                result.Logs = stageContext.Logger.Logs;
+            }
             return result;
         }
         catch (Exception ex)
@@ -65,17 +90,6 @@ public class StageExecutor(IServiceProvider serviceProvider)
             activity?.Dispose();
             Activity.Current = previousActivity;
         }
-    }
-
-    private object ResolveHandler(StageExecutionData data)
-    {
-        if (data.HandlerInstance != null)
-            return data.HandlerInstance;
-
-        if (data.HandlerType != null)
-            return serviceProvider.GetRequiredService(data.HandlerType);
-
-        throw new InvalidOperationException("Stage handler is not provided.");
     }
 
     private static StageContext BuildStageContext(StageExecutionData data)
@@ -197,7 +211,15 @@ public class StageExecutor(IServiceProvider serviceProvider)
         if (genericInterface != null)
         {
             var inputType = data.InputType ?? genericInterface.GenericTypeArguments.FirstOrDefault();
-            var input = PrepareInput(data.JsonInput, inputType);
+            object? input;
+            try
+            {
+                input = PrepareInput(data.JsonInput, inputType);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
+            {
+                return StageResult.ValidationError("Stage input is missing or does not match the handler input type.");
+            }
             return await InvokeGenericHandlerAsync(handler, inputType!, input, stageContext);
         }
 
@@ -211,9 +233,10 @@ public class StageExecutor(IServiceProvider serviceProvider)
     private static object? PrepareInput(string? serializedInput, Type? inputType)
     {
         if (inputType == null || string.IsNullOrWhiteSpace(serializedInput))
-            return null;
+            throw new JsonException("Typed handlers require input.");
 
-        return PayloadConverter.DeserializeJson(serializedInput, inputType);
+        return PayloadConverter.DeserializeJson(serializedInput, inputType)
+            ?? throw new JsonException("Typed handlers require non-null input.");
     }
 
     private static Task<IStageResult> InvokeGenericHandlerAsync(
@@ -223,7 +246,7 @@ public class StageExecutor(IServiceProvider serviceProvider)
         IStageContext stageContext)
     {
         var invoker = InvokeCache.GetOrAdd(inputType, BuildInvoker);
-        return invoker(handler, input ?? Activator.CreateInstance(inputType), stageContext);
+        return invoker(handler, input, stageContext);
     }
 
     /// <summary>
@@ -238,12 +261,12 @@ public class StageExecutor(IServiceProvider serviceProvider)
 
         // Use expression trees to build a compiled delegate that avoids per-call reflection
         var handlerParam = System.Linq.Expressions.Expression.Parameter(typeof(object), "handler");
-        var inputParam   = System.Linq.Expressions.Expression.Parameter(typeof(object), "input");
+        var inputParam = System.Linq.Expressions.Expression.Parameter(typeof(object), "input");
         var contextParam = System.Linq.Expressions.Expression.Parameter(typeof(IStageContext), "context");
 
         var castHandler = System.Linq.Expressions.Expression.Convert(handlerParam, handlerInterface);
-        var castInput   = System.Linq.Expressions.Expression.Convert(inputParam, inputType);
-        var call        = System.Linq.Expressions.Expression.Call(castHandler, executeMethod, castInput, contextParam);
+        var castInput = System.Linq.Expressions.Expression.Convert(inputParam, inputType);
+        var call = System.Linq.Expressions.Expression.Call(castHandler, executeMethod, castInput, contextParam);
 
         return System.Linq.Expressions.Expression.Lambda<Func<object, object?, IStageContext, Task<IStageResult>>>(
             call, handlerParam, inputParam, contextParam).Compile();

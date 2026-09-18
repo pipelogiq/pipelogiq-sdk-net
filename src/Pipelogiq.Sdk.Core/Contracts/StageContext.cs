@@ -54,4 +54,8 @@ public class StageContext : IStageContext, IStageExecutionContext
     /// Gets or sets stage logger used during execution.
     /// </summary>
     public PipelineLogger? Logger { get; set; }
+
+    // Sensitivity follows the key even if its value is replaced during execution.
+    internal object MutationSync { get; } = new();
+    internal HashSet<string> SensitiveKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
 }

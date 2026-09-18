@@ -1,17 +1,16 @@
 # Pipelogiq .NET SDK
 
-![Status: Preview v0.5.0-preview.1](https://img.shields.io/badge/status-Preview%20v0.5.0--preview.1-orange)
+![Release: v0.5.0](https://img.shields.io/badge/release-v0.5.0-blue)
 
 Pipelogiq .NET SDK provides the .NET worker runtime and API client helpers for Pipelogiq pipelines.
-This release targets **v0.5.0-preview.1** and pairs with Pipelogiq server `v0.6.0-preview.1`.
-APIs may change while the SDK is still stabilizing.
+This release targets **v0.5.0** and requires Pipelogiq server `v0.5.0` with its database migrations. See [compatibility](docs/compatibility.md) and [migration instructions](docs/hardening-migration.md).
 
 ## Installation
 
-Packages are published on NuGet.org.
+Install the release from a NuGet feed containing the `0.5.0` packages. A local feed supports the same installation without publishing to NuGet.org.
 
 ```bash
-dotnet add package PipelogiqSDK --prerelease
+dotnet add package PipelogiqSDK --version 0.5.0
 ```
 
 ## Quickstart
@@ -101,7 +100,7 @@ await runner.StartAsync(cts.Token);
 
 The runner pulls with a long poll, acquires and renews the stage lease, reports
 the result, and acks only after it was accepted. Requires server
-`v0.4.1-preview.1` or later. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
+`v0.5.0` for this SDK release. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
 
 Prefer the AMQP runner when the dependency is acceptable: a pull is a poll.
 
@@ -118,12 +117,12 @@ await ScheduleBuilder
     .WithOverlapPolicy(OverlapPolicy.Skip)
     .Catchup(CatchupPolicy.None)
     .Jitter(TimeSpan.FromSeconds(15))
-    .AddKeyword("owner", "tiqet")
+    .AddLabel("owner", "tiqet")
     .ApplyAsync(ct);
 ```
 
 `ApplyAsync` is an idempotent upsert, so calling it on every deploy is a no-op
-when nothing changed. Requires server `v0.5.0-preview.1` or later.
+when nothing changed. Requires server `v0.5.0` for this SDK release.
 See `docs/schedules.md`.
 
 ## Tracing
@@ -133,10 +132,10 @@ The SDK automatically captures `traceparent` / `tracestate` from `Activity.Curre
 Manual `traceparent` / `tracestate` values are still respected and not overwritten.
 See `docs/tracing-opentelemetry.md` for examples.
 
-## AI Agent (Preview)
+## AI Agent
 
 ```bash
-dotnet add package PipelogiqSDK.Agent --prerelease
+dotnet add package PipelogiqSDK.Agent --version 0.5.0
 ```
 
 The `PipelogiqSDK.Agent` package includes optional AI agent handlers that can orchestrate tool calls as pipeline stages.
@@ -146,23 +145,29 @@ See `docs/ai-agent.md` for setup, routing, confirmation flow, and security notes
 ## Compatibility
 
 - Target framework: `net8.0`
-- Current maturity level: `v0.x preview` (breaking changes are possible)
+- Current release: `0.5.0`, without a prerelease suffix. The [v0.x compatibility policy](docs/compatibility.md#breaking-change-policy-v0x) applies.
 
-Details: `docs/compatibility.md`
+Details: [server and SDK compatibility](docs/compatibility.md).
 
 ## Documentation
 
-- `docs/getting-started.md`
-- `docs/schedules.md`
-- `examples/HttpWorker/README.md`
-- `docs/tracing-opentelemetry.md`
-- `docs/compatibility.md`
-- `docs/ai-agent.md`
-- `docs/rag.md`
-- `examples/InsuranceClaimWorkflow/README.md`
-- `examples/README.md`
-- `examples/MinimalWorker/README.md`
-- `examples/WorkerAndPipelineHost/README.md`
+- [Getting started](docs/getting-started.md)
+- [0.5.0 release notes](docs/releases/RELEASE_NOTES_v0.5.0.md)
+- [Schedules](docs/schedules.md)
+- [HTTP worker example](examples/HttpWorker/README.md)
+- [Tracing and OpenTelemetry](docs/tracing-opentelemetry.md)
+- [Compatibility](docs/compatibility.md)
+- [Labels and context](docs/keywords-and-context.md)
+- [Historical audits: English summary and Russian originals](docs/audits/README.md)
+- [Audit hardening migration](docs/hardening-migration.md)
+- [Verification and integration tests](docs/verification.md)
+- [AI agents](docs/ai-agent.md)
+- [Retrieval-augmented generation](docs/rag.md)
+- [Insurance claim workflow](examples/InsuranceClaimWorkflow/README.md)
+- [All examples](examples/README.md)
+- [Minimal worker](examples/MinimalWorker/README.md)
+- [Worker and pipeline host](examples/WorkerAndPipelineHost/README.md)
+- [Release preparation and protected NuGet publishing](RELEASE.md)
 
 ## Contributing
 

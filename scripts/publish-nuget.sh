@@ -2,25 +2,42 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DOTNET_CMD="${DOTNET:-dotnet}"
 NUGET_SOURCE="${NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
-PUSH_PACKAGES="${PUSH_PACKAGES:-true}"
-VERSION="$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' "$ROOT_DIR/Directory.Build.props" | head -n 1)"
-OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR/artifacts/packages/$VERSION}"
+PUSH_PACKAGES="${PUSH_PACKAGES:-false}"
+VERSION="$(python3 "$ROOT_DIR/scripts/check-release.py" --print-version)"
 
-if [[ -z "$VERSION" ]]; then
-  echo "Unable to determine package version from Directory.Build.props." >&2
+if [[ "$PUSH_PACKAGES" != "true" && "$PUSH_PACKAGES" != "false" ]]; then
+  echo "PUSH_PACKAGES must be true or false." >&2
   exit 1
 fi
 
-if [[ "$PUSH_PACKAGES" == "true" && -z "${NUGET_API_KEY:-}" ]]; then
-  echo "NUGET_API_KEY is required." >&2
-  exit 1
+if [[ "$PUSH_PACKAGES" == "true" ]]; then
+  if [[ -z "${NUGET_API_KEY:-}" ]]; then
+    echo "NUGET_API_KEY is required." >&2
+    exit 1
+  fi
+  tag_commit="$(git -C "$ROOT_DIR" rev-parse --verify "refs/tags/v$VERSION^{commit}" 2>/dev/null || true)"
+  if [[ "$tag_commit" != "$(git -C "$ROOT_DIR" rev-parse HEAD)" || -n "$(git -C "$ROOT_DIR" status --porcelain)" ]]; then
+    echo "Publishing requires a clean checkout at tag v$VERSION." >&2
+    exit 1
+  fi
 fi
 
+# Isolate each run so old or unrelated artifacts can never be pushed.
+if [[ -z "${OUTPUT_DIR:-}" ]]; then
+  mkdir -p "$ROOT_DIR/artifacts/releases/$VERSION"
+  OUTPUT_DIR="$(mktemp -d "$ROOT_DIR/artifacts/releases/$VERSION/run.XXXXXX")"
+fi
 mkdir -p "$OUTPUT_DIR"
+shopt -s nullglob
+existing_packages=("$OUTPUT_DIR"/*.nupkg "$OUTPUT_DIR"/*.snupkg)
+if (( ${#existing_packages[@]} > 0 )); then
+  echo "OUTPUT_DIR already contains packages; choose an empty directory." >&2
+  exit 1
+fi
 
-# Core first: PipelogiqSDK and PipelogiqSDK.Http depend on it, and nuget.org
-# rejects a package whose dependency is not yet indexed.
+# Pack and publish in dependency order.
 projects=(
   "$ROOT_DIR/src/Pipelogiq.Sdk.Core/PipelogiqSDK.Core.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk/PipelogiqSDK.csproj"
@@ -30,30 +47,24 @@ projects=(
   "$ROOT_DIR/src/Pipelogiq.Sdk.Postgres/Pipelogiq.Sdk.Postgres.csproj"
   "$ROOT_DIR/src/Pipelogiq.Sdk.Testing/Pipelogiq.Sdk.Testing.csproj"
 )
+packages=(PipelogiqSDK.Core PipelogiqSDK PipelogiqSDK.Http PipelogiqSDK.Agent PipelogiqSDK.Redis PipelogiqSDK.Postgres PipelogiqSDK.Testing)
 
-dotnet restore "$ROOT_DIR/PipelogiqSdk.sln" --disable-build-servers
-
+"$DOTNET_CMD" restore "$ROOT_DIR/PipelogiqSdk.sln" --disable-build-servers
 for project in "${projects[@]}"; do
-  dotnet pack "$project" -c Release -o "$OUTPUT_DIR" --no-restore --disable-build-servers
+  "$DOTNET_CMD" pack "$project" -c Release -o "$OUTPUT_DIR" --no-restore --disable-build-servers
 done
+python3 "$ROOT_DIR/scripts/check-release.py" --packages "$OUTPUT_DIR"
 
 if [[ "$PUSH_PACKAGES" != "true" ]]; then
-  echo "Packages built in $OUTPUT_DIR"
+  echo "Verified packages built in $OUTPUT_DIR; no packages published."
   exit 0
 fi
 
-shopt -s nullglob
-
-for package in "$OUTPUT_DIR"/*.nupkg; do
-  dotnet nuget push "$package" \
-    --source "$NUGET_SOURCE" \
-    --api-key "$NUGET_API_KEY" \
-    --skip-duplicate
+for package in "${packages[@]}"; do
+  "$DOTNET_CMD" nuget push "$OUTPUT_DIR/$package.$VERSION.nupkg" \
+    --source "$NUGET_SOURCE" --api-key "$NUGET_API_KEY" --skip-duplicate --no-symbols
 done
-
-for symbols in "$OUTPUT_DIR"/*.snupkg; do
-  dotnet nuget push "$symbols" \
-    --source "$NUGET_SOURCE" \
-    --api-key "$NUGET_API_KEY" \
-    --skip-duplicate
+for package in "${packages[@]}"; do
+  "$DOTNET_CMD" nuget push "$OUTPUT_DIR/$package.$VERSION.snupkg" \
+    --source "$NUGET_SOURCE" --api-key "$NUGET_API_KEY" --skip-duplicate
 done

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+
 using PipelogiqSDK.Builders;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Contracts;
@@ -72,8 +73,8 @@ public sealed class PipelineBuilderTracingTests
 
     private static string GetContextItemValue(IEnumerable<ContextItem>? contextItems, string key)
     {
-        var item = Assert.Single((contextItems ?? Array.Empty<ContextItem>()).Where(i =>
-            string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase)));
+        var item = Assert.Single(contextItems ?? Array.Empty<ContextItem>(), i =>
+            string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase));
         return DecodeContextValue(item.Value);
     }
 

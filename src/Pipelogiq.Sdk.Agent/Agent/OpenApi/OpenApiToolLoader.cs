@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+
 using PipelogiqSDK.Agent.Models;
 
 namespace PipelogiqSDK.Agent.OpenApi;
@@ -48,11 +49,13 @@ public static class OpenApiToolLoader
             using var ownClient = httpClient == null ? new HttpClient() : null;
             var client = httpClient ?? ownClient!;
 
+            using var request = new HttpRequestMessage(HttpMethod.Get, specUrlOrPath);
             if (options.SpecFetchHeaders != null)
                 foreach (var (k, v) in options.SpecFetchHeaders)
-                    client.DefaultRequestHeaders.TryAddWithoutValidation(k, v);
-
-            return await client.GetStringAsync(specUrlOrPath, ct);
+                    request.Headers.TryAddWithoutValidation(k, v);
+            using var response = await client.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(ct);
         }
 
         // Local file
@@ -88,7 +91,7 @@ public static class OpenApiToolLoader
                 var method = methodProp.Name.ToUpperInvariant();
                 if (!IsHttpMethod(method)) continue;
 
-                var tool = ParseOperation(urlPath, method, methodProp.Value, root, options);
+                var tool = ParseOperation(urlPath, method, pathProp.Value, methodProp.Value, root, options);
                 if (tool != null)
                     tools.Add(tool);
             }
@@ -100,6 +103,7 @@ public static class OpenApiToolLoader
     private static AgentToolDefinition? ParseOperation(
         string urlPath,
         string method,
+        JsonElement pathItem,
         JsonElement operationEl,
         JsonElement root,
         OpenApiLoadOptions options)
@@ -143,16 +147,15 @@ public static class OpenApiToolLoader
             Params = new Dictionary<string, AgentToolParam>(),
         };
 
-        // Parse path + query parameters
+        // Operation-level parameters override inherited path-level definitions.
+        if (pathItem.TryGetProperty("parameters", out var inheritedParams))
+            ParseParameters(inheritedParams, root, tool.Params, options);
         if (operationEl.TryGetProperty("parameters", out var paramsEl))
-            ParseParameters(paramsEl, root, tool.Params);
+            ParseParameters(paramsEl, root, tool.Params, options);
 
         // Parse request body (OpenAPI 3.x)
         if (operationEl.TryGetProperty("requestBody", out var bodyEl))
             ParseRequestBody(bodyEl, root, tool.Params, options);
-
-        // Parse request body (Swagger 2.x: parameters with in=body)
-        ParseSwagger2Body(tool.Params, root, options);
 
         // Generate response example from first 2xx response
         tool.ResponseExample = ExtractResponseExample(operationEl, root, options);
@@ -168,7 +171,7 @@ public static class OpenApiToolLoader
     private static void ParseParameters(
         JsonElement paramsEl,
         JsonElement root,
-        Dictionary<string, AgentToolParam> target)
+        Dictionary<string, AgentToolParam> target, OpenApiLoadOptions options)
     {
         foreach (var paramEl in paramsEl.EnumerateArray())
         {
@@ -184,20 +187,21 @@ public static class OpenApiToolLoader
             var schema = resolved.Value.TryGetProperty("schema", out var sEl) ? (JsonElement?)sEl : null;
             var resolvedSchema = schema.HasValue ? ResolveRef(schema.Value, root) : null;
 
-            var param = new AgentToolParam
+            var parameterSchema = resolvedSchema ?? resolved.Value; // Swagger 2 primitives are inline.
+            if (inValue == "body")
             {
-                In = inValue,
-                Description = GetString(resolved.Value, "description")
-                              ?? GetString(resolvedSchema ?? default, "description")
-                              ?? name,
-                Required = GetBool(resolved.Value, "required") ?? (inValue == "path"),
-                Type = GetString(resolvedSchema ?? default, "type") ?? "string",
-                Format = GetString(resolvedSchema ?? default, "format"),
-                Example = ExtractExample(resolvedSchema ?? default)
-                          ?? ExtractExample(resolved.Value),
-                EnumValues = ExtractEnum(resolvedSchema ?? default),
-            };
-
+                if (resolvedSchema == null) throw new NotSupportedException("Swagger body parameter requires a schema.");
+                EnsureObjectBody(resolvedSchema.Value);
+                ExtractObjectProperties(resolvedSchema.Value, root, target, GetRequiredNames(resolvedSchema.Value), 64);
+                continue;
+            }
+            var param = BuildParameter(parameterSchema, root, 64);
+            param.In = inValue;
+            param.Description = GetString(resolved.Value, "description") ?? param.Description ?? name;
+            param.Required = GetBool(resolved.Value, "required") ?? (inValue == "path");
+            param.Example ??= ExtractExample(resolved.Value);
+            if (target.TryGetValue(name!, out var previous) && previous.In != inValue)
+                throw new NotSupportedException($"Parameters named '{name}' in multiple locations require a custom tool definition.");
             target[name!] = param;
         }
     }
@@ -212,24 +216,53 @@ public static class OpenApiToolLoader
         if (resolved == null) return;
 
         var schema = ExtractJsonSchema(resolved.Value, root);
-        if (schema == null) return;
+        if (schema == null) throw new NotSupportedException("Request bodies require an application/json (or +json) schema. Use a custom tool for multipart/form bodies.");
 
         var schemaEl = schema.Value;
         var schemaResolved = ResolveRef(schemaEl, root);
         if (schemaResolved == null) return;
 
+        EnsureObjectBody(schemaResolved.Value);
         var requiredNames = GetRequiredNames(schemaResolved.Value);
-        ExtractObjectProperties(schemaResolved.Value, root, target, requiredNames, options.MaxExampleDepth);
+        ExtractObjectProperties(schemaResolved.Value, root, target, requiredNames, 64);
     }
 
-    private static void ParseSwagger2Body(
-        Dictionary<string, AgentToolParam> target,
-        JsonElement root,
-        OpenApiLoadOptions options)
+    private static void EnsureObjectBody(JsonElement schema)
     {
-        // Swagger 2.x in=body parameters were already iterated in ParseParameters,
-        // but we need to drill into their schema. This is handled there via "schema" property.
-        // Nothing extra needed here for the common case.
+        var type = GetString(schema, "type");
+        if (type is not null && type != "object")
+            throw new NotSupportedException("The tool importer supports object JSON request bodies. Use a custom tool for arrays/primitives.");
+        if (schema.TryGetProperty("oneOf", out _) || schema.TryGetProperty("anyOf", out _))
+            throw new NotSupportedException("Union request bodies require a custom tool definition.");
+    }
+
+    private static AgentToolParam BuildParameter(JsonElement schema, JsonElement root, int depth)
+    {
+        if (depth <= 0) throw new NotSupportedException("OpenAPI schema nesting exceeds the supported depth.");
+        schema = ResolveRef(schema, root) ?? schema;
+        if (schema.TryGetProperty("oneOf", out _) || schema.TryGetProperty("anyOf", out _))
+            throw new NotSupportedException("Union parameter schemas require a custom tool definition.");
+        var param = new AgentToolParam
+        {
+            Type = GetString(schema, "type") ?? (schema.TryGetProperty("properties", out _) || schema.TryGetProperty("allOf", out _) ? "object" : "string"),
+            Description = GetString(schema, "description") ?? string.Empty,
+            Format = GetString(schema, "format"),
+            Example = ExtractExample(schema),
+            EnumValues = ExtractEnum(schema),
+        };
+        if (param.Type == "object")
+        {
+            param.Properties = new();
+            ExtractObjectProperties(schema, root, param.Properties, GetRequiredNames(schema), depth - 1);
+        }
+        if (param.Type == "array" && schema.TryGetProperty("items", out var items))
+        {
+            var item = BuildParameter(items, root, depth - 1);
+            param.ItemsType = item.Type;
+            param.ItemsDescription = item.Description;
+            param.ItemsProperties = item.Properties;
+        }
+        return param;
     }
 
     private static void ExtractObjectProperties(
@@ -239,7 +272,10 @@ public static class OpenApiToolLoader
         HashSet<string> required,
         int maxDepth)
     {
-        if (maxDepth <= 0) return;
+        if (maxDepth <= 0) throw new NotSupportedException("OpenAPI schema nesting exceeds the supported depth.");
+        EnsureObjectBody(schemaEl);
+        required = new HashSet<string>(required);
+        required.UnionWith(GetRequiredNames(schemaEl));
 
         // Handle allOf: merge all sub-schemas
         if (schemaEl.TryGetProperty("allOf", out var allOfEl))
@@ -248,9 +284,8 @@ public static class OpenApiToolLoader
             {
                 var resolved = ResolveRef(subEl, root);
                 if (resolved != null)
-                    ExtractObjectProperties(resolved.Value, root, target, required, maxDepth);
+                    ExtractObjectProperties(resolved.Value, root, target, required, maxDepth - 1);
             }
-            return;
         }
 
         if (!schemaEl.TryGetProperty("properties", out var propsEl)) return;
@@ -260,17 +295,13 @@ public static class OpenApiToolLoader
             var resolved = ResolveRef(prop.Value, root);
             var propSchema = resolved ?? prop.Value;
 
-            var param = new AgentToolParam
-            {
-                In = "body",
-                Description = GetString(propSchema, "description") ?? prop.Name,
-                Required = required.Contains(prop.Name),
-                Type = GetString(propSchema, "type") ?? "string",
-                Format = GetString(propSchema, "format"),
-                Example = ExtractExample(propSchema),
-                EnumValues = ExtractEnum(propSchema),
-            };
+            var param = BuildParameter(propSchema, root, maxDepth - 1);
+            param.In = "body";
+            if (string.IsNullOrEmpty(param.Description)) param.Description = prop.Name;
+            param.Required = required.Contains(prop.Name) || (target.TryGetValue(prop.Name, out var inherited) && inherited.Required);
 
+            if (target.TryGetValue(prop.Name, out var previous) && previous.In != "body")
+                throw new NotSupportedException($"Body field '{prop.Name}' conflicts with a path/query parameter. Use a custom tool definition.");
             target[prop.Name] = param;
         }
     }
@@ -322,7 +353,7 @@ public static class OpenApiToolLoader
             foreach (var sub in allOfEl.EnumerateArray())
             {
                 var r = ResolveRef(sub, root);
-                var part = GenerateExampleObject(r ?? sub, root, depth);
+                var part = GenerateExampleObject(r ?? sub, root, depth - 1);
                 if (part is Dictionary<string, object?> dict)
                     foreach (var kv in dict) merged[kv.Key] = kv.Value;
             }
@@ -373,24 +404,24 @@ public static class OpenApiToolLoader
 
     private static JsonElement? ResolveRef(JsonElement el, JsonElement root)
     {
-        if (!el.TryGetProperty("$ref", out var refEl))
-            return el;
-
-        var refPath = refEl.GetString();
-        if (string.IsNullOrWhiteSpace(refPath) || !refPath.StartsWith('#'))
-            return null;
-
-        // "#/components/schemas/Foo" or "#/definitions/Foo"
-        var parts = refPath.TrimStart('#', '/').Split('/');
-        var current = root;
-        foreach (var part in parts)
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        while (el.ValueKind == JsonValueKind.Object && el.TryGetProperty("$ref", out var reference))
         {
-            if (!current.TryGetProperty(part, out var next)) return null;
-            current = next;
+            var path = reference.GetString();
+            if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("#/", StringComparison.Ordinal))
+                throw new NotSupportedException("Only local OpenAPI references are supported.");
+            if (!visited.Add(path) || visited.Count > 64)
+                throw new NotSupportedException("Cyclic OpenAPI reference aliases are not supported.");
+            el = root;
+            foreach (var raw in path[2..].Split('/'))
+            {
+                var part = raw.Replace("~1", "/").Replace("~0", "~");
+                if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(part, out var next))
+                    throw new InvalidOperationException($"OpenAPI reference '{path}' was not found.");
+                el = next;
+            }
         }
-
-        // Recurse in case the target also has a $ref
-        return ResolveRef(current, root);
+        return el;
     }
 
     private static JsonElement? ExtractJsonSchema(JsonElement el, JsonElement root)
@@ -400,7 +431,7 @@ public static class OpenApiToolLoader
         {
             foreach (var media in contentEl.EnumerateObject())
             {
-                if (media.Value.TryGetProperty("schema", out var s))
+                if ((media.Name.Equals("application/json", StringComparison.OrdinalIgnoreCase) || media.Name.EndsWith("+json", StringComparison.OrdinalIgnoreCase)) && media.Value.TryGetProperty("schema", out var s))
                     return ResolveRef(s, root) ?? s;
             }
         }

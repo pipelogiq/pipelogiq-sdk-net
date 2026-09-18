@@ -33,29 +33,36 @@ public class AgentToolHandler(
         context ??= new StageContext();
         context.Payload ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
+        ct.ThrowIfCancellationRequested();
         AgentToolResult result;
+        var isMutating = false;
 
         try
         {
             var toolDef = toolRegistry.Find(input.ToolName)
                 ?? throw new InvalidOperationException($"Tool '{input.ToolName}' is not registered.");
 
+            isMutating = toolDef.IsEffectivelyMutating;
+
             // Resolve {{ref:...}} references in params
             var resolvedParams = ResolveParams(input.Params, context);
             context.LogInfo(
                 $"Tool execution starting [tool={input.ToolName}, resultKey={input.ResultKey}, mutating={toolDef.IsEffectivelyMutating}, params={resolvedParams.ToLogPreview(800)}]");
 
-            // Check tool policy before executing
+            var validatedParams = ValidateAndCoerceParams(toolDef, resolvedParams);
+
+            // Check the actual normalized values that the tool will receive.
             if (toolPolicy != null)
             {
                 var policyCtx = new AgentToolExecutionContext
                 {
                     ToolName = input.ToolName,
-                    IsMutating = toolDef.IsMutating ?? false,
-                    Parameters = resolvedParams,
+                    IsMutating = isMutating,
+                    Parameters = validatedParams,
                     StageContext = context,
                 };
-                var allowed = await toolPolicy.CanExecuteAsync(policyCtx);
+                var allowed = await toolPolicy.CanExecuteAsync(policyCtx, ct);
                 if (!allowed)
                 {
                     context.LogWarning($"Tool policy denied execution [tool={input.ToolName}]");
@@ -72,18 +79,21 @@ public class AgentToolHandler(
             }
 
             // Dispatch: native handler takes priority over HTTP
-            var validatedParams = ValidateAndCoerceParams(toolDef, resolvedParams);
             var nativeHandler = toolRegistry.FindNativeHandler(input.ToolName);
             if (nativeHandler != null)
             {
                 context.LogInfo($"Dispatching native tool handler [tool={input.ToolName}]");
-                result = await ExecuteNativeToolAsync(nativeHandler, input, validatedParams, context, default);
+                result = await ExecuteNativeToolAsync(nativeHandler, input, validatedParams, context, ct);
             }
             else
             {
                 context.LogInfo($"Dispatching HTTP tool call [tool={input.ToolName}, method={toolDef.HttpMethod}, target={toolDef.TargetApiName ?? toolDef.BaseUrl ?? toolDef.UrlTemplate}]");
-                result = await ExecuteToolCallAsync(toolDef, validatedParams, input.ResultKey, context, default);
+                result = await ExecuteToolCallAsync(toolDef, validatedParams, input.ResultKey, context, ct);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -101,7 +111,8 @@ public class AgentToolHandler(
             context.LogError($"Tool execution crashed [tool={input.ToolName}, error={ex.ToString().ToLogPreview(1600)}]");
         }
 
-        RecordResult:
+    RecordResult:
+        result.IsMutating = isMutating;
         // Store result in context
         context.Payload[$"agent:result:{input.ResultKey}"] = result.ResponseBody ?? string.Empty;
 
@@ -142,7 +153,7 @@ public class AgentToolHandler(
         });
         context.Payload[AgentConstants.ConversationHistory] = history;
 
-        // Emit lifecycle event (fire-and-forget; observer errors must not crash the pipeline)
+        // Await lifecycle notification; observer errors must not crash the pipeline.
         if (lifecycleObserver != null)
         {
             try
@@ -157,8 +168,9 @@ public class AgentToolHandler(
                         ? result.ResponseBody[..200] + "…"
                         : result.ResponseBody,
                     HttpStatusCode = result.StatusCode > 0 ? result.StatusCode : null,
-                });
+                }, ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch
             {
                 // Observer errors are intentionally swallowed — they must never affect agent flow
@@ -283,7 +295,7 @@ public class AgentToolHandler(
             .ToList();
 
         if (queryPairs.Count > 0)
-            url += "?" + string.Join("&", queryPairs);
+            url += (url.Contains('?') ? "&" : "?") + string.Join("&", queryPairs);
 
         if (Uri.TryCreate(url, UriKind.Absolute, out var absoluteUri) &&
             !string.Equals(absoluteUri.Scheme, Uri.UriSchemeFile, StringComparison.OrdinalIgnoreCase))
@@ -478,12 +490,12 @@ public class AgentToolHandler(
         try
         {
             var json = rawValue is string s ? s : JsonSerializer.Serialize(rawValue);
-            var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json);
             return NavigateJsonPath(doc.RootElement, jsonPath);
         }
         catch
         {
-            return rawValue;
+            return null;
         }
     }
 
@@ -545,20 +557,36 @@ public class AgentToolHandler(
 
         foreach (var kv in rawParams)
         {
-            if (kv.Value is string value &&
-                value.StartsWith("{{ref:", StringComparison.OrdinalIgnoreCase) &&
-                value.EndsWith("}}", StringComparison.Ordinal))
-            {
-                var refPath = value[6..^2]; // strip {{ref: and }}
-                resolved[kv.Key] = ResolveReference(refPath, context);
-            }
-            else
-            {
-                resolved[kv.Key] = kv.Value;
-            }
+            resolved[kv.Key] = ResolveParameterValue(kv.Value, context);
         }
 
         return resolved;
+    }
+
+    private static object? ResolveParameterValue(object? value, IStageContext? context)
+    {
+        if (value is JsonElement element)
+        {
+            return element.ValueKind switch
+            {
+                JsonValueKind.String => ResolveParameterValue(element.GetString(), context),
+                JsonValueKind.Object => element.EnumerateObject().ToDictionary(
+                    x => x.Name, x => ResolveParameterValue(x.Value, context), StringComparer.OrdinalIgnoreCase),
+                JsonValueKind.Array => element.EnumerateArray().Select(x => ResolveParameterValue(x, context)).ToArray(),
+                JsonValueKind.Null or JsonValueKind.Undefined => null,
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => element.Clone(),
+            };
+        }
+        if (value is string text && text.StartsWith("{{ref:", StringComparison.OrdinalIgnoreCase) && text.EndsWith("}}", StringComparison.Ordinal))
+            return ResolveReference(text[6..^2], context)
+                ?? throw new InvalidOperationException($"Tool reference '{text}' could not be resolved.");
+        if (value is IReadOnlyDictionary<string, object?> map)
+            return map.ToDictionary(x => x.Key, x => ResolveParameterValue(x.Value, context), StringComparer.OrdinalIgnoreCase);
+        if (value is System.Collections.IEnumerable values && value is not string)
+            return values.Cast<object?>().Select(x => ResolveParameterValue(x, context)).ToArray();
+        return value;
     }
 
     private static Dictionary<string, object?> ValidateAndCoerceParams(
@@ -973,12 +1001,12 @@ public class AgentToolHandler(
         try
         {
             var json = rawValue is string s ? s : JsonSerializer.Serialize(rawValue);
-            var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json);
             return NavigateJsonPath(doc.RootElement, jsonPath);
         }
         catch
         {
-            return rawValue;
+            return null;
         }
     }
 
@@ -992,7 +1020,7 @@ public class AgentToolHandler(
             var idx = int.Parse(path[1..end]);
             if (element.ValueKind != JsonValueKind.Array) return null;
             var arr = element.EnumerateArray().ToList();
-            if (idx >= arr.Count) return null;
+            if (idx < 0 || idx >= arr.Count) return null;
             var rest = path[(end + 1)..].TrimStart('.');
             return string.IsNullOrEmpty(rest) ? GetPrimitive(arr[idx]) : NavigateJsonPath(arr[idx], rest);
         }

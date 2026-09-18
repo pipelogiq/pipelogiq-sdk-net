@@ -4,10 +4,10 @@ This guide covers the minimal setup to run a Pipelogiq worker with the .NET SDK.
 
 ## Installation
 
-Install the package from NuGet.org:
+Install the release from your configured NuGet feed containing version `0.5.0`:
 
 ```bash
-dotnet add package PipelogiqSDK --prerelease
+dotnet add package PipelogiqSDK --version 0.5.0
 ```
 
 ## Basic pipeline example

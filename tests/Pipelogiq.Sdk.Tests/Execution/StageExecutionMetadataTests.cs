@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Contracts;
 using PipelogiqSDK.Execution;
@@ -61,6 +62,8 @@ public sealed class StageExecutionMetadataTests
         public Task<IStageResult> ExecuteAsync(IStageContext? context = null)
         {
             Context = context;
+            // Context results are patches: unchanged sensitive values must not overwrite parallel work.
+            context.AddItem("accessToken", "rotated-secret");
             return Task.FromResult<IStageResult>(StageResult.Success("ok"));
         }
     }

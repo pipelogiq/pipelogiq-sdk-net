@@ -1,6 +1,8 @@
 using System.Text.Json;
+
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Agent.Services;
+
 using StackExchange.Redis;
 
 namespace PipelogiqSDK.Redis;
@@ -14,14 +16,19 @@ namespace PipelogiqSDK.Redis;
 public sealed class RedisAgentMemoryStore : IAgentMemoryStore
 {
     private readonly IDatabase _db;
+    private readonly string _keyPrefix;
     private readonly TimeSpan? _ttl;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <param name="redis">Connected Redis multiplexer.</param>
     /// <param name="entryTtl">Optional TTL applied to each memory list key. Null means no expiry.</param>
-    public RedisAgentMemoryStore(IConnectionMultiplexer redis, TimeSpan? entryTtl = null)
+    /// <param name="keyPrefix">Optional application/tenant namespace. Use consistently on all workers; changing it selects different stored data.</param>
+    public RedisAgentMemoryStore(IConnectionMultiplexer redis, TimeSpan? entryTtl = null, string keyPrefix = "pipelogiq")
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyPrefix);
+        _keyPrefix = keyPrefix;
         _db = redis.GetDatabase();
+        if (entryTtl is { } ttl && ttl <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(entryTtl));
         _ttl = entryTtl;
     }
 
@@ -32,7 +39,10 @@ public sealed class RedisAgentMemoryStore : IAgentMemoryStore
         int maxEntries = 5,
         CancellationToken ct = default)
     {
-        var raw = await _db.ListRangeAsync(BuildKey(sessionId));
+        ct.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegative(maxEntries);
+        if (maxEntries == 0) return Array.Empty<AgentMemoryEntry>();
+        var raw = await _db.ListRangeAsync(BuildKey(sessionId)).WaitAsync(ct);
         if (raw.Length == 0) return Array.Empty<AgentMemoryEntry>();
 
         var entries = raw
@@ -59,19 +69,22 @@ public sealed class RedisAgentMemoryStore : IAgentMemoryStore
     /// <inheritdoc />
     public async Task StoreAsync(AgentMemoryEntry entry, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var key = BuildKey(entry.SessionId);
+        ct.ThrowIfCancellationRequested();
         var json = JsonSerializer.Serialize(entry, JsonOptions);
-        await _db.ListRightPushAsync(key, json);
+        await _db.ListRightPushAsync(key, json).WaitAsync(ct);
 
         if (_ttl.HasValue)
-            await _db.KeyExpireAsync(key, _ttl.Value);
+            await _db.KeyExpireAsync(key, _ttl.Value).WaitAsync(ct);
     }
 
     /// <inheritdoc />
     public async Task ClearSessionAsync(string sessionId, CancellationToken ct = default)
     {
-        await _db.KeyDeleteAsync(BuildKey(sessionId));
+        ct.ThrowIfCancellationRequested();
+        await _db.KeyDeleteAsync(BuildKey(sessionId)).WaitAsync(ct);
     }
 
-    private static string BuildKey(string sessionId) => $"pipelogiq:memory:{sessionId}";
+    private string BuildKey(string sessionId) => $"{_keyPrefix}:memory:{sessionId}";
 }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+
 using PipelogiqSDK.Agent.Models;
 
 namespace PipelogiqSDK.Agent.Services;
@@ -19,12 +20,14 @@ public sealed class InMemoryAgentMemoryStore : IAgentMemoryStore
         int maxEntries = 5,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegative(maxEntries);
         if (!_store.TryGetValue(sessionId, out var entries))
             return Task.FromResult<IReadOnlyList<AgentMemoryEntry>>(Array.Empty<AgentMemoryEntry>());
 
         List<AgentMemoryEntry> snapshot;
         lock (_lock)
-            snapshot = [.. entries];
+            snapshot = entries.Select(Clone).ToList();
 
         // Simple keyword relevance: count how many query words appear in the content
         var queryWords = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -47,16 +50,19 @@ public sealed class InMemoryAgentMemoryStore : IAgentMemoryStore
     /// <inheritdoc />
     public Task StoreAsync(AgentMemoryEntry entry, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var list = _store.GetOrAdd(entry.SessionId, _ => []);
         lock (_lock)
-            list.Add(entry);
+            list.Add(Clone(entry));
         return Task.CompletedTask;
     }
 
     /// <inheritdoc />
     public Task ClearSessionAsync(string sessionId, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         _store.TryRemove(sessionId, out _);
         return Task.CompletedTask;
     }
+    private static AgentMemoryEntry Clone(AgentMemoryEntry e) => new() { Id = e.Id, SessionId = e.SessionId, Category = e.Category, Content = e.Content, StoredAt = e.StoredAt, RelevanceScore = e.RelevanceScore };
 }

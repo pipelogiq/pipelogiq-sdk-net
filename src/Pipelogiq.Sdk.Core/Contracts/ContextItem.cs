@@ -25,4 +25,8 @@ public class ContextItem
     /// </summary>
     [Newtonsoft.Json.JsonProperty("isSensitive")]
     public bool IsSensitive { get; set; }
+
+    /// <summary>Removes this key when applying an execution context patch.</summary>
+    [Newtonsoft.Json.JsonProperty("isDeleted")]
+    public bool IsDeleted { get; set; }
 }

@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+
 using PipelogiqSDK.Agent.Configuration;
 using PipelogiqSDK.Agent.Models;
 
@@ -22,14 +23,14 @@ public class ClaudeLlmPlanner(AgentOptions options, IHttpClientFactory httpClien
     private static readonly Dictionary<string, (decimal InputPer1M, decimal OutputPer1M, decimal CacheWritePer1M, decimal CacheReadPer1M)> AnthropicPricing =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude-opus-4-6"]              = (15m,    75m,    18.75m, 1.50m),
-            ["claude-opus-4-5"]              = (15m,    75m,    18.75m, 1.50m),
-            ["claude-sonnet-4-6"]            = (3m,     15m,    3.75m,  0.30m),
-            ["claude-sonnet-4-5"]            = (3m,     15m,    3.75m,  0.30m),
-            ["claude-haiku-4-5-20251001"]    = (0.80m,  4m,     1.00m,  0.08m),
-            ["claude-haiku-4-5"]             = (0.80m,  4m,     1.00m,  0.08m),
-            ["claude-3-5-sonnet-20241022"]   = (3m,     15m,    3.75m,  0.30m),
-            ["claude-3-5-haiku-20241022"]    = (0.80m,  4m,     1.00m,  0.08m),
+            ["claude-opus-4-6"] = (15m, 75m, 18.75m, 1.50m),
+            ["claude-opus-4-5"] = (15m, 75m, 18.75m, 1.50m),
+            ["claude-sonnet-4-6"] = (3m, 15m, 3.75m, 0.30m),
+            ["claude-sonnet-4-5"] = (3m, 15m, 3.75m, 0.30m),
+            ["claude-haiku-4-5-20251001"] = (0.80m, 4m, 1.00m, 0.08m),
+            ["claude-haiku-4-5"] = (0.80m, 4m, 1.00m, 0.08m),
+            ["claude-3-5-sonnet-20241022"] = (3m, 15m, 3.75m, 0.30m),
+            ["claude-3-5-haiku-20241022"] = (0.80m, 4m, 1.00m, 0.08m),
         };
 
     /// <inheritdoc />
@@ -382,7 +383,9 @@ public class ClaudeLlmPlanner(AgentOptions options, IHttpClientFactory httpClien
             pricing = (3m, 15m, 3.75m, 0.30m);
         }
 
-        var billableInput = inputTokens - cacheRead; // cache reads are cheaper
+        // Anthropic reports uncached input, cache writes and cache reads as disjoint
+        // usage categories. Unlike OpenAI prompt_tokens, input_tokens excludes cache reads.
+        var billableInput = inputTokens;
         var cost = (billableInput * pricing.InputPer1M / 1_000_000m)
                  + (outputTokens * pricing.OutputPer1M / 1_000_000m)
                  + (cacheCreate * pricing.CacheWritePer1M / 1_000_000m)
@@ -766,16 +769,16 @@ Response body:
                 // Cross-pipeline: user message from a previous (or current) pipeline.
                 // The last user_message is the current user's message — include attachments there.
                 case "user_message":
-                {
-                    bool isCurrentMessage = sessionHistoryLoaded
-                        && attachments?.Count > 0
-                        && ReferenceEquals(turn, history.Last(t => t.Type == "user_message"));
-                    if (isCurrentMessage)
-                        messages.Add(BuildUserMessageWithAttachments(provider, turn.Content ?? string.Empty, attachments!));
-                    else
-                        messages.Add(new { role = "user", content = turn.Content ?? string.Empty });
-                    break;
-                }
+                    {
+                        bool isCurrentMessage = sessionHistoryLoaded
+                            && attachments?.Count > 0
+                            && ReferenceEquals(turn, history.Last(t => t.Type == "user_message"));
+                        if (isCurrentMessage)
+                            messages.Add(BuildUserMessageWithAttachments(provider, turn.Content ?? string.Empty, attachments!));
+                        else
+                            messages.Add(new { role = "user", content = turn.Content ?? string.Empty });
+                        break;
+                    }
 
                 // Cross-pipeline: agent's final response from a previous pipeline
                 case "assistant_response":
@@ -800,7 +803,11 @@ Response body:
                     messages.Add(new { role = "user", content = $"Confirmation {status}. {turn.Content}" });
                     break;
 
-                // "reasoning" turns are already embedded in the JSON decisions — skip them
+                case "critic_feedback":
+                    messages.Add(new { role = "user", content = "Reviewer feedback on the previous proposal:\n" + turn.Content });
+                    break;
+
+                    // "reasoning" turns are already embedded in the JSON decisions — skip them
             }
         }
 
@@ -834,50 +841,50 @@ Response body:
             switch (actionStr?.ToLowerInvariant())
             {
                 case "call_tool":
-                {
-                    var toolName = root.TryGetProperty("tool", out var toolEl) ? toolEl.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(toolName))
-                        return new AgentThinkDecision { Action = AgentThinkAction.Done, FinalAnswer = "LLM returned invalid tool name.", Reasoning = reasoning };
-
-                    var call = new AgentToolCall
                     {
-                        Tool = toolName!,
-                        ResultKey = root.TryGetProperty("resultKey", out var rkEl) ? rkEl.GetString() : null,
-                    };
+                        var toolName = root.TryGetProperty("tool", out var toolEl) ? toolEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(toolName))
+                            return new AgentThinkDecision { Action = AgentThinkAction.Done, FinalAnswer = "LLM returned invalid tool name.", Reasoning = reasoning };
 
-                    if (root.TryGetProperty("params", out var paramsEl))
-                        foreach (var p in paramsEl.EnumerateObject())
-                            call.Params[p.Name] = p.Value.ValueKind == JsonValueKind.String
-                                ? p.Value.GetString()
-                                : p.Value.GetRawText();
+                        var call = new AgentToolCall
+                        {
+                            Tool = toolName!,
+                            ResultKey = root.TryGetProperty("resultKey", out var rkEl) ? rkEl.GetString() : null,
+                        };
 
-                    return new AgentThinkDecision { Action = AgentThinkAction.CallTool, ToolCall = call, Reasoning = reasoning, RawDecisionJson = json };
-                }
+                        if (root.TryGetProperty("params", out var paramsEl))
+                            foreach (var p in paramsEl.EnumerateObject())
+                                call.Params[p.Name] = p.Value.ValueKind == JsonValueKind.String
+                                    ? p.Value.GetString()
+                                    : p.Value.GetRawText();
+
+                        return new AgentThinkDecision { Action = AgentThinkAction.CallTool, ToolCall = call, Reasoning = reasoning, RawDecisionJson = json };
+                    }
 
                 case "need_confirmation":
-                {
-                    var mutations = new List<AgentToolCall>();
-                    if (root.TryGetProperty("mutations", out var mutEl))
                     {
-                        foreach (var item in mutEl.EnumerateArray())
+                        var mutations = new List<AgentToolCall>();
+                        if (root.TryGetProperty("mutations", out var mutEl))
                         {
-                            var mName = item.TryGetProperty("tool", out var mt) ? mt.GetString() : null;
-                            if (string.IsNullOrWhiteSpace(mName)) continue;
-                            var mut = new AgentToolCall
+                            foreach (var item in mutEl.EnumerateArray())
                             {
-                                Tool = mName!,
-                                ResultKey = item.TryGetProperty("resultKey", out var mrk) ? mrk.GetString() : null,
-                            };
-                            if (item.TryGetProperty("params", out var mp))
-                                foreach (var p in mp.EnumerateObject())
-                                    mut.Params[p.Name] = p.Value.ValueKind == JsonValueKind.String
-                                        ? p.Value.GetString()
-                                        : p.Value.GetRawText();
-                            mutations.Add(mut);
+                                var mName = item.TryGetProperty("tool", out var mt) ? mt.GetString() : null;
+                                if (string.IsNullOrWhiteSpace(mName)) continue;
+                                var mut = new AgentToolCall
+                                {
+                                    Tool = mName!,
+                                    ResultKey = item.TryGetProperty("resultKey", out var mrk) ? mrk.GetString() : null,
+                                };
+                                if (item.TryGetProperty("params", out var mp))
+                                    foreach (var p in mp.EnumerateObject())
+                                        mut.Params[p.Name] = p.Value.ValueKind == JsonValueKind.String
+                                            ? p.Value.GetString()
+                                            : p.Value.GetRawText();
+                                mutations.Add(mut);
+                            }
                         }
+                        return new AgentThinkDecision { Action = AgentThinkAction.NeedConfirmation, MutationsToConfirm = mutations, Reasoning = reasoning, RawDecisionJson = json };
                     }
-                    return new AgentThinkDecision { Action = AgentThinkAction.NeedConfirmation, MutationsToConfirm = mutations, Reasoning = reasoning, RawDecisionJson = json };
-                }
 
                 default: // "done"
                     return new AgentThinkDecision

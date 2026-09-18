@@ -12,6 +12,7 @@ public static class StageResult
     /// Creates successful stage result.
     /// </summary>
     /// <param name="result">Result message.</param>
+    /// <param name="appendedStages">Optional stages to append atomically with the result.</param>
     /// <returns>Successful stage result.</returns>
     public static StageResultDto Success(string result, IEnumerable<StageInfo>? appendedStages = null)
     {
@@ -28,6 +29,7 @@ public static class StageResult
     /// </summary>
     /// <param name="result">Result message.</param>
     /// <param name="errorCode">Optional error code used by retry policies to decide whether to retry.</param>
+    /// <param name="appendedStages">Optional stages to append atomically with the result.</param>
     /// <returns>Failed stage result.</returns>
     public static StageResultDto Error(
         string result,

@@ -26,7 +26,8 @@ public class PipelogiqRunnerOptions
     public bool AllowInsecureServerCertificate { get; set; }
 
     /// <summary>
-    /// Per-request timeout for API calls. Long-poll pulls extend it by their own wait.
+    /// Per-request timeout for API calls. Long-poll pulls add their wait duration to this budget.
+    /// For an externally supplied HttpClient, its own Timeout is an additional upper bound; use InfiniteTimeSpan there.
     /// </summary>
     public TimeSpan ApiTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

@@ -8,81 +8,41 @@ namespace PipelogiqSDK.Tests.Agent;
 
 public sealed class AgentConfirmationHandlerTests
 {
-    [Fact]
-    public async Task ExecuteAsync_WhenRejectedAndResponderExists_JumpsToResponderStage()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_NewConfirmationNeverConsumesStalePipelineApproval(bool priorApproval)
     {
-        var handler = new AgentConfirmationHandler();
-        var input = new AgentConfirmationInput
-        {
-            PendingMutations =
-            [
-                new AgentToolCall
-                {
-                    Tool = "updateOrder",
-                    Params = new Dictionary<string, object?> { ["id"] = 42 },
-                    ResultKey = "updateResult"
-                }
-            ]
-        };
-
+        var router = new DeliveredRouter();
         var context = new StageContext
         {
             PipelineId = 10,
             StageId = 20,
-            Payload = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+            Payload = new()
             {
-                ["agent:approved"] = false,
-                ["agent:rejectionReason"] = "Denied by user",
+                ["agent:approved"] = priorApproval,
+                ["agent:approvalDecisionConsumed"] = true,
                 ["agent:responderStageId"] = 777,
             }
         };
-
-        var result = await handler.ExecuteAsync(input, context);
-
-        var dto = Assert.IsType<StageResultDto>(result);
-        Assert.True(dto.IsSuccess);
-        Assert.Equal(777, dto.NextStageId);
-        Assert.Equal("Denied by user", context.Payload!["agent:directAnswer"]);
+        var result = await new AgentConfirmationHandler(router).ExecuteAsync(new AgentConfirmationInput
+        {
+            PendingMutations = [new AgentToolCall { Tool = "updateOrder", Params = new() { ["id"] = 42 } }]
+        }, context);
+        Assert.True(result.IsWaitingForApproval);
+        Assert.Null(result.NextStageId);
+        Assert.Single(router.Notifications);
+        Assert.False((bool)context.Payload["agent:approvalDecisionConsumed"]);
     }
 
-    [Fact]
-    public async Task ExecuteAsync_WhenRejectedAndResponderIsPresentInAppendedStageMap_JumpsToResponderStage()
+    private sealed class DeliveredRouter : PipelogiqSDK.Agent.Services.IAgentNotificationRouter
     {
-        var handler = new AgentConfirmationHandler();
-        var input = new AgentConfirmationInput
+        public List<AgentNotification> Notifications { get; } = [];
+        public Task<AgentNotificationDispatchResult> NotifyAsync(PipelogiqSDK.Abstractions.IStageContext? context, AgentNotification notification, CancellationToken ct = default)
         {
-            PendingMutations =
-            [
-                new AgentToolCall
-                {
-                    Tool = "updateOrder",
-                    Params = new Dictionary<string, object?> { ["id"] = 42 },
-                    ResultKey = "updateResult"
-                }
-            ]
-        };
-
-        var context = new StageContext
-        {
-            PipelineId = 11,
-            StageId = 21,
-            Payload = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["agent:approved"] = false,
-                ["agent:rejectionReason"] = "Denied by user",
-                ["pipelogiq:appendedStageIds"] = new Dictionary<string, int>
-                {
-                    ["agent:responder"] = 778
-                }
-            }
-        };
-
-        var result = await handler.ExecuteAsync(input, context);
-
-        var dto = Assert.IsType<StageResultDto>(result);
-        Assert.True(dto.IsSuccess);
-        Assert.Equal(778, dto.NextStageId);
-        Assert.Equal("Denied by user", context.Payload!["agent:directAnswer"]);
+            Notifications.Add(notification);
+            return Task.FromResult(new AgentNotificationDispatchResult { Delivered = true });
+        }
     }
 
     [Fact]

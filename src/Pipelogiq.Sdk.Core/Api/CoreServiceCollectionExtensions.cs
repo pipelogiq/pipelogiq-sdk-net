@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Execution;
 
@@ -42,30 +43,31 @@ public static class CoreServiceCollectionExtensions
         // The API client rides on IHttpClientFactory: pooled connections, handler rotation
         // for DNS changes, and no socket exhaustion from long-lived hosts.
         services
-            .AddHttpClient<PipelogiqApiClient>(client => client.Timeout = runnerOptions.ApiTimeout)
+            .AddHttpClient<PipelogiqApiClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(() =>
             {
-                var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
+                var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2), UseCookies = false, AllowAutoRedirect = false };
                 if (runnerOptions.AllowInsecureServerCertificate)
                     handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
                 return handler;
             });
         services.AddTransient<StageExecutor>();
 
-        GlobalRunnerContext.Options = runnerOptions;
+        GlobalRunnerContext.Register(runnerOptions);
 
         return services;
     }
 
     /// <summary>
-    /// Stores the global bearer token used by SDK builders and the API client.
+    /// Stores a deprecated fallback API key only for builders created without explicit options.
     /// </summary>
     /// <param name="services">Service collection.</param>
     /// <param name="token">Bearer token.</param>
     /// <returns>Updated service collection.</returns>
+    [Obsolete("Pass ApiKey in explicit PipelogiqRunnerOptions. This legacy fallback applies only to builders without options.")]
     public static IServiceCollection AddPipelogiqToken(this IServiceCollection services, string token)
     {
-        GlobalRunnerContext.Token = token;
+        GlobalRunnerContext.SetLegacyToken(token);
         return services;
     }
 }

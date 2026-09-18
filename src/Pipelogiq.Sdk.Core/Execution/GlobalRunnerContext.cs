@@ -2,19 +2,51 @@ using PipelogiqSDK.Configuration;
 
 namespace PipelogiqSDK.Execution;
 
-/// <summary>
-/// Internal startup-time configuration carrier. Set once during AddPipelogiq() and never mutated again.
-/// Not part of the public API — use DI-registered PipelogiqRunnerOptions instead.
-/// </summary>
+/// <summary>Deprecated compatibility fallback for builders without explicit options. Never used by API clients.</summary>
 internal static class GlobalRunnerContext
 {
-    /// <summary>
-    /// Gets or sets globally configured runner options.
-    /// </summary>
-    public static PipelogiqRunnerOptions? Options { get; set; }
+    private static readonly object Gate = new();
+    private static PipelogiqRunnerOptions? _options;
+    private static string? _token;
+    private static bool _ambiguous;
 
-    /// <summary>
-    /// Gets or sets globally configured bearer token.
-    /// </summary>
-    public static string? Token { get; set; }
+    internal static void Register(PipelogiqRunnerOptions options)
+    {
+        lock (Gate)
+        {
+            if (_options != null && (_options.ApiKey != options.ApiKey || _options.ApiUrl != options.ApiUrl
+                || _options.ApiTimeout != options.ApiTimeout || _options.AllowInsecureServerCertificate != options.AllowInsecureServerCertificate))
+                _ambiguous = true;
+            _options ??= Snapshot(options);
+        }
+    }
+
+    internal static void SetLegacyToken(string token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        lock (Gate)
+        {
+            if (_token != null && _token != token) _ambiguous = true;
+            _token ??= token;
+        }
+    }
+
+    internal static PipelogiqRunnerOptions ResolveLegacyOptions()
+    {
+        lock (Gate)
+        {
+            if (_ambiguous) throw new InvalidOperationException("Multiple Pipelogiq configurations were registered. Pass explicit options to the builder.");
+            var options = Snapshot(_options ?? new PipelogiqRunnerOptions());
+            options.ApiKey ??= _token;
+            return options;
+        }
+    }
+
+    private static PipelogiqRunnerOptions Snapshot(PipelogiqRunnerOptions options) => new()
+    {
+        ApiKey = options.ApiKey,
+        ApiUrl = options.ApiUrl,
+        ApiTimeout = options.ApiTimeout,
+        AllowInsecureServerCertificate = options.AllowInsecureServerCertificate,
+    };
 }

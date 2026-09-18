@@ -1,13 +1,16 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+
 using PipelogiqSDK.Agent.Configuration;
 using PipelogiqSDK.Agent.Extensions;
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Runner;
+
 using SmartExpenseAgent.Tools;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -30,8 +33,8 @@ var host = Host.CreateDefaultBuilder(args)
         // ── 1. Pipelogiq core ────────────────────────────────────────────────
         services.AddPipelogiq(new PipelogiqRunnerOptions
         {
-            ApiKey     = Env("PIPELOGIQ_API_KEY"),
-            ApiUrl     = Env("PIPELOGIQ_API_URL", "http://localhost:8081"),
+            ApiKey = Env("PIPELOGIQ_API_KEY"),
+            ApiUrl = Env("PIPELOGIQ_API_URL", "http://localhost:8081"),
             WorkerName = "smart-expense-agent",
         });
 
@@ -39,27 +42,27 @@ var host = Host.CreateDefaultBuilder(args)
         var agentBuilder = services.AddPipelogiqAgent(agent =>
         {
             agent.LlmProvider = AgentLlmProvider.Anthropic;
-            agent.LlmApiKey   = Env("ANTHROPIC_API_KEY");
+            agent.LlmApiKey = Env("ANTHROPIC_API_KEY");
 
             // Use Sonnet for thinking (good balance of cost vs quality),
             // Haiku for the cheaper plan/synthesize steps.
-            agent.LlmModel    = "claude-sonnet-4-6";
+            agent.LlmModel = "claude-sonnet-4-6";
             agent.ModelRouter = new AgentModelRouter
             {
-                PlanModel       = "claude-haiku-4-5-20251001",
-                ThinkModel      = "claude-sonnet-4-6",
+                PlanModel = "claude-haiku-4-5-20251001",
+                ThinkModel = "claude-sonnet-4-6",
                 SynthesizeModel = "claude-haiku-4-5-20251001",
             };
 
             agent.TokenBudget = new AgentTokenBudget
             {
-                EnablePromptCaching    = true,
-                MaxCostUsdPerSession   = 0.30m,   // hard stop at $0.30/conversation
+                EnablePromptCaching = true,
+                MaxCostUsdPerRun = 0.30m,   // hard stop at $0.30/conversation
             };
 
-            agent.UseReActMode                  = true;
+            agent.UseReActMode = true;
             agent.RequireConfirmationForMutations = true;
-            agent.MaxThinkSteps                 = 12;
+            agent.MaxThinkSteps = 12;
 
             // Inject the Telegram username as the employee ID so the agent
             // never has to ask for it — it's always known from the session.
@@ -75,7 +78,7 @@ var host = Host.CreateDefaultBuilder(args)
                     "Double-checking the details…",
                     "Just a moment…",
                 ],
-                ShowStepNumber  = false,
+                ShowStepNumber = false,
             };
 
             agent.SystemPrompt = """
@@ -112,16 +115,16 @@ var host = Host.CreateDefaultBuilder(args)
             .AddNativeTool(
                 new AgentToolDefinition
                 {
-                    Name            = "getEmployeeInfo",
-                    Description     = "Retrieves employee profile: full name, department, role, and expense approval limits",
+                    Name = "getEmployeeInfo",
+                    Description = "Retrieves employee profile: full name, department, role, and expense approval limits",
                     ProgressMessage = "Looking up your profile…",
                     Params = new()
                     {
                         ["employeeId"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Employee ID (e.g. anna.ivanova)",
-                            Required    = true,
+                            Required = true,
                         },
                     },
                 },
@@ -131,16 +134,16 @@ var host = Host.CreateDefaultBuilder(args)
             .AddNativeTool(
                 new AgentToolDefinition
                 {
-                    Name            = "checkDepartmentBudget",
-                    Description     = "Returns the remaining expense budget for a department",
+                    Name = "checkDepartmentBudget",
+                    Description = "Returns the remaining expense budget for a department",
                     ProgressMessage = "Checking department budget…",
                     Params = new()
                     {
                         ["department"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Department name (e.g. Sales, Engineering, Finance)",
-                            Required    = true,
+                            Required = true,
                         },
                     },
                 },
@@ -150,41 +153,41 @@ var host = Host.CreateDefaultBuilder(args)
             .AddNativeTool(
                 new AgentToolDefinition
                 {
-                    Name            = "validateExpensePolicy",
-                    Description     = "Validates the expense against company policy rules and employee approval limits. Returns compliance status and any violations.",
+                    Name = "validateExpensePolicy",
+                    Description = "Validates the expense against company policy rules and employee approval limits. Returns compliance status and any violations.",
                     ProgressMessage = "Checking company policy…",
                     Params = new()
                     {
                         ["category"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Expense category",
-                            Required    = true,
-                            EnumValues  = ["meals", "travel", "accommodation", "software", "gifts", "training"],
+                            Required = true,
+                            EnumValues = ["meals", "travel", "accommodation", "software", "gifts", "training"],
                         },
                         ["totalAmount"] = new AgentToolParam
                         {
-                            Type        = "number",
+                            Type = "number",
                             Description = "Total amount in EUR (VAT inclusive)",
-                            Required    = true,
+                            Required = true,
                         },
                         ["attendeeCount"] = new AgentToolParam
                         {
-                            Type        = "integer",
+                            Type = "integer",
                             Description = "Total number of people (employee + guests)",
-                            Required    = true,
+                            Required = true,
                         },
                         ["employeeId"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Employee ID submitting the expense",
-                            Required    = true,
+                            Required = true,
                         },
                         ["projectCode"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Project code to charge the expense to",
-                            Required    = true,
+                            Required = true,
                         },
                     },
                 },
@@ -194,29 +197,29 @@ var host = Host.CreateDefaultBuilder(args)
             .AddNativeTool(
                 new AgentToolDefinition
                 {
-                    Name            = "calculateVat",
-                    Description     = "Calculates the VAT component and recoverable amount based on the expense category",
+                    Name = "calculateVat",
+                    Description = "Calculates the VAT component and recoverable amount based on the expense category",
                     ProgressMessage = "Calculating VAT…",
                     Params = new()
                     {
                         ["category"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Expense category (determines VAT recovery rate)",
-                            Required    = true,
+                            Required = true,
                         },
                         ["totalAmount"] = new AgentToolParam
                         {
-                            Type        = "number",
+                            Type = "number",
                             Description = "VAT-inclusive total amount in EUR",
-                            Required    = true,
+                            Required = true,
                         },
                         ["vatRate"] = new AgentToolParam
                         {
-                            Type        = "number",
+                            Type = "number",
                             Description = "VAT rate as decimal (default 0.20 for 20%)",
-                            Required    = false,
-                            Example     = "0.20",
+                            Required = false,
+                            Example = "0.20",
                         },
                     },
                 },
@@ -226,53 +229,53 @@ var host = Host.CreateDefaultBuilder(args)
             .AddNativeTool(
                 new AgentToolDefinition
                 {
-                    Name            = "submitExpenseClaim",
-                    Description     = "Creates the official expense claim record. MUTATING — sends the claim for manager approval.",
+                    Name = "submitExpenseClaim",
+                    Description = "Creates the official expense claim record. MUTATING — sends the claim for manager approval.",
                     ProgressMessage = "Submitting the claim…",
-                    IsMutating      = true,
+                    IsMutating = true,
                     Params = new()
                     {
                         ["employeeId"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Employee ID",
-                            Required    = true,
+                            Required = true,
                         },
                         ["projectCode"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Project code",
-                            Required    = true,
+                            Required = true,
                         },
                         ["category"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Expense category",
-                            Required    = true,
+                            Required = true,
                         },
                         ["totalAmount"] = new AgentToolParam
                         {
-                            Type        = "number",
+                            Type = "number",
                             Description = "Total amount in EUR",
-                            Required    = true,
+                            Required = true,
                         },
                         ["vatRecoverable"] = new AgentToolParam
                         {
-                            Type        = "number",
+                            Type = "number",
                             Description = "Recoverable VAT amount in EUR",
-                            Required    = true,
+                            Required = true,
                         },
                         ["attendeeCount"] = new AgentToolParam
                         {
-                            Type        = "integer",
+                            Type = "integer",
                             Description = "Number of attendees",
-                            Required    = true,
+                            Required = true,
                         },
                         ["description"] = new AgentToolParam
                         {
-                            Type        = "string",
+                            Type = "string",
                             Description = "Short description of the expense",
-                            Required    = true,
+                            Required = true,
                         },
                     },
                 },

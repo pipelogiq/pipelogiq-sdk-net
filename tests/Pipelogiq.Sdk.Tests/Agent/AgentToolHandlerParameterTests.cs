@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Agent.Configuration;
 using PipelogiqSDK.Agent.Extensions;
@@ -572,7 +574,7 @@ public sealed class AgentToolHandlerParameterTests
 
     /// <summary>Reads the tool response body the handler recorded on the stage context.</summary>
     private static string ToolResponseBody(StageContext context, string resultKey)
-        => context.Payload.TryGetValue($"agent:result:{resultKey}", out var value)
+        => context.Payload!.TryGetValue($"agent:result:{resultKey}", out var value)
             ? value?.ToString() ?? string.Empty
             : string.Empty;
 

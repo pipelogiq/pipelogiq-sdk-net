@@ -22,9 +22,12 @@ public class EventBuilder : BaseBuilder<EventBuilder>
     /// </summary>
     /// <typeparam name="TEvent">Event type used to infer handler name.</typeparam>
     /// <param name="eventName">Event stage name.</param>
-    /// <param name="options">Optional runner options.</param>
     /// <returns>Configured event builder.</returns>
-    public static EventBuilder Create<TEvent>(string eventName, PipelogiqRunnerOptions? options = null) where TEvent : class
+    [Obsolete("Pass explicit PipelogiqRunnerOptions. Ambient builder configuration is deprecated.")]
+    public static EventBuilder Create<TEvent>(string eventName) where TEvent : class => new(eventName, typeof(TEvent).Name);
+
+    /// <summary>Creates an event builder with explicit connection options and a handler name inferred from the event type.</summary>
+    public static EventBuilder Create<TEvent>(string eventName, PipelogiqRunnerOptions options) where TEvent : class
     {
         return new EventBuilder(eventName, typeof(TEvent).Name, options);
     }
@@ -34,9 +37,12 @@ public class EventBuilder : BaseBuilder<EventBuilder>
     /// </summary>
     /// <param name="eventName">Event stage name.</param>
     /// <param name="handlerName">Stage handler name.</param>
-    /// <param name="options">Optional runner options.</param>
     /// <returns>Configured event builder.</returns>
-    public static EventBuilder Create(string eventName, string handlerName, PipelogiqRunnerOptions? options = null)
+    [Obsolete("Pass explicit PipelogiqRunnerOptions. Ambient builder configuration is deprecated.")]
+    public static EventBuilder Create(string eventName, string handlerName) => new(eventName, handlerName);
+
+    /// <summary>Creates an event builder with explicit connection options, event name, and handler name.</summary>
+    public static EventBuilder Create(string eventName, string handlerName, PipelogiqRunnerOptions options)
     {
         return new EventBuilder(eventName, handlerName, options);
     }

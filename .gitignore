@@ -485,3 +485,17 @@ $RECYCLE.BIN/
 
 # Documentation release notes are not build output
 !docs/releases/
+
+# Local credentials, backups and release tools
+.env*
+!.env.example
+!.env.*.example
+!**/.env.example
+!**/.env.*.example
+*.env.bak*
+*.pem
+*.p12
+*.pfx
+/.tools/
+__pycache__/
+*.pyc

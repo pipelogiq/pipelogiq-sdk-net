@@ -1,75 +1,43 @@
-using System.Text.Json;
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Contracts;
-using PipelogiqSDK.Execution;
 
 namespace PipelogiqSDK.StageHelper;
 
-/// <summary>
-/// Helpers for adding values to stage context payload.
-/// </summary>
+/// <summary>Helpers for mutating the current execution context.</summary>
 public static class PipelineContextBuilder
 {
-    private static readonly Dictionary<int, List<ContextItem>> ItemsByPipeline = new();
-    private static readonly ReaderWriterLockSlim DictLock = new();
-
-
-    /// <summary>
-    /// Adds or replaces a context item by key.
-    /// </summary>
-    /// <param name="context">Stage context.</param>
-    /// <param name="key">Context key.</param>
-    /// <param name="value">Context value.</param>
-    public static void AddItem(this IStageContext? context, string key, object value)
+    /// <summary>Adds or replaces a value in the current execution context.</summary>
+    public static void AddItem(this IStageContext? context, string key, object? value)
     {
-        if (context?.PipelineId == null)
-            return;
-
-        var item = new ContextItem
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        if (context is null) return;
+        lock (Sync(context))
         {
-            Key = key,
-            Value = JsonSerializer.Serialize(value),
-            ValueType = value.GetType().AssemblyQualifiedName ?? value.GetType().FullName ?? string.Empty,
-        };
-
-        DictLock.EnterUpgradeableReadLock();
-        try
-        {
-            if (!ItemsByPipeline.ContainsKey(context.PipelineId.Value))
-            {
-                DictLock.EnterWriteLock();
-                try
-                {
-                    ItemsByPipeline[context.PipelineId.Value] = new List<ContextItem>();
-                }
-                finally
-                {
-                    DictLock.ExitWriteLock();
-                }
-            }
-
-            DictLock.EnterWriteLock();
-            try
-            {
-                var items = ItemsByPipeline[context.PipelineId.Value];
-                var index = items.FindIndex(x => x.Key == key);
-                if (index >= 0)
-                {
-                    items[index] = item;
-                }
-                else
-                {
-                    items.Add(item);
-                }
-            }
-            finally
-            {
-                DictLock.ExitWriteLock();
-            }
-        }
-        finally
-        {
-            DictLock.ExitUpgradeableReadLock();
+            context.Payload ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            context.Payload[key] = value!;
         }
     }
+
+    /// <summary>Adds a value that must remain redacted in logs and public responses.</summary>
+    public static void AddSensitiveItem(this IStageContext context, string key, object? value)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context is not StageContext executionContext)
+            throw new ArgumentException("Sensitive values require a StageContext.", nameof(context));
+        lock (executionContext.MutationSync)
+        {
+            context.AddItem(key, value);
+            executionContext.SensitiveKeys.Add(key);
+        }
+    }
+
+    /// <summary>Removes a context value; execution emits an explicit deletion patch.</summary>
+    public static bool RemoveItem(this IStageContext? context, string key)
+    {
+        if (context is null) return false;
+        lock (Sync(context)) return context.Payload?.Remove(key) ?? false;
+    }
+
+    private static object Sync(IStageContext context)
+        => context is StageContext execution ? execution.MutationSync : context;
 }

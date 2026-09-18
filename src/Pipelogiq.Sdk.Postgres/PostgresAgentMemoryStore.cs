@@ -1,5 +1,7 @@
 using System.Text.Json;
+
 using Npgsql;
+
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Agent.Services;
 
@@ -23,16 +25,21 @@ namespace PipelogiqSDK.Postgres;
 /// CREATE INDEX IF NOT EXISTS idx_pipelogiq_memory_session ON pipelogiq_memory (session_id);
 /// </code>
 ///
-/// Recall uses keyword matching. For semantic recall, extend this class with pgvector.
+/// Recall uses keyword matching. For semantic recall, implement IAgentMemoryStore with pgvector.
 /// </summary>
 public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
 {
     private readonly string _connectionString;
+    private readonly string? _keyPrefix;
 
     /// <param name="connectionString">Npgsql connection string.</param>
-    public PostgresAgentMemoryStore(string connectionString)
+    /// <param name="keyPrefix">Optional application/tenant namespace. Use consistently on all workers; changing it selects different stored data.</param>
+    public PostgresAgentMemoryStore(string connectionString, string? keyPrefix = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        if (keyPrefix is not null) ArgumentException.ThrowIfNullOrWhiteSpace(keyPrefix);
         _connectionString = connectionString;
+        _keyPrefix = keyPrefix;
     }
 
     /// <summary>
@@ -64,6 +71,8 @@ public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
         int maxEntries = 5,
         CancellationToken ct = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxEntries);
+        if (maxEntries == 0) return Array.Empty<AgentMemoryEntry>();
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
@@ -73,9 +82,9 @@ public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
             ORDER BY stored_at DESC
             LIMIT @limit
             """;
-        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("sid", BuildKey(sessionId));
         // Fetch a wider pool and do keyword scoring in memory (same as in-memory store)
-        cmd.Parameters.AddWithValue("limit", maxEntries * 10);
+        cmd.Parameters.AddWithValue("limit", Math.Min((long)maxEntries * 10, int.MaxValue));
 
         var entries = new List<AgentMemoryEntry>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -83,8 +92,8 @@ public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
         {
             entries.Add(new AgentMemoryEntry
             {
-                Id = reader.GetString(0),
-                SessionId = reader.GetString(1),
+                Id = ReadKey(reader.GetString(0)),
+                SessionId = sessionId,
                 Category = reader.GetString(2),
                 Content = reader.GetString(3),
                 StoredAt = reader.GetFieldValue<DateTimeOffset>(4),
@@ -117,8 +126,8 @@ public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
             VALUES (@id, @sid, @cat, @content, @stored_at)
             ON CONFLICT (id) DO NOTHING
             """;
-        cmd.Parameters.AddWithValue("id", entry.Id);
-        cmd.Parameters.AddWithValue("sid", entry.SessionId);
+        cmd.Parameters.AddWithValue("id", BuildKey(entry.Id));
+        cmd.Parameters.AddWithValue("sid", BuildKey(entry.SessionId));
         cmd.Parameters.AddWithValue("cat", entry.Category);
         cmd.Parameters.AddWithValue("content", entry.Content);
         cmd.Parameters.AddWithValue("stored_at", entry.StoredAt);
@@ -131,14 +140,25 @@ public sealed class PostgresAgentMemoryStore : IAgentMemoryStore
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM pipelogiq_memory WHERE session_id = @sid";
-        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("sid", BuildKey(sessionId));
         await cmd.ExecuteNonQueryAsync(ct);
     }
+
+    private string BuildKey(string value) => _keyPrefix is null ? value : $"{_keyPrefix.Length}:{_keyPrefix}:{value}";
+    private string ReadKey(string value) => _keyPrefix is null ? value : value[($"{_keyPrefix.Length}:{_keyPrefix}:").Length..];
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
     {
         var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct);
-        return conn;
+        try
+        {
+            await conn.OpenAsync(ct);
+            return conn;
+        }
+        catch
+        {
+            await conn.DisposeAsync();
+            throw;
+        }
     }
 }

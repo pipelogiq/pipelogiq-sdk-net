@@ -1,4 +1,5 @@
 using System.Text.Json;
+
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Contracts;
 
@@ -15,6 +16,7 @@ public class PipelineBuilder : BaseBuilder<PipelineBuilder>
 
     private PipelineBuilder(string name, PipelogiqRunnerOptions? options = null) : base(options)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         _name = name;
     }
 
@@ -22,9 +24,12 @@ public class PipelineBuilder : BaseBuilder<PipelineBuilder>
     /// Creates a pipeline builder.
     /// </summary>
     /// <param name="name">Pipeline name.</param>
-    /// <param name="options">Optional runner options.</param>
     /// <returns>Configured pipeline builder.</returns>
-    public static PipelineBuilder Create(string name, PipelogiqRunnerOptions? options = null)
+    [Obsolete("Pass explicit PipelogiqRunnerOptions. Ambient builder configuration is deprecated.")]
+    public static PipelineBuilder Create(string name) => new(name);
+
+    /// <summary>Creates a pipeline builder with explicit connection options.</summary>
+    public static PipelineBuilder Create(string name, PipelogiqRunnerOptions options)
     {
         return new PipelineBuilder(name, options);
     }
@@ -121,6 +126,8 @@ public class PipelineBuilder : BaseBuilder<PipelineBuilder>
     /// <returns>Current builder instance.</returns>
     public PipelineBuilder WithAction(string stageName, string stageHandlerName, object? input = null, StageOptions? options = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stageName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stageHandlerName);
         _stages.Add(new StageInfo
         {
             StageName = stageName,
@@ -168,6 +175,14 @@ public class PipelineBuilder : BaseBuilder<PipelineBuilder>
             PipelineContextItems = contextItems,
         };
     }
+
+    internal ScheduleDefinition BuildScheduleDefinition() => Api.PipelineRequestMapper.ToScheduleDefinition(new PipelineDto
+    {
+        Name = _name,
+        Stages = _stages,
+        PipelineKeywords = Keywords,
+        PipelineContextItems = ContextItems,
+    });
 
     /// <summary>
     /// Sends pipeline payload to API and returns the created pipeline response.

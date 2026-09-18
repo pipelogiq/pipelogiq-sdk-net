@@ -16,5 +16,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Pipelogiq.Sdk.Agent\PipelogiqSDK.Agent.csproj" />
+    <ProjectReference Include="../../src/Pipelogiq.Sdk.Testing/Pipelogiq.Sdk.Testing.csproj" />
+    <ProjectReference Include="../../src/Pipelogiq.Sdk.Redis/Pipelogiq.Sdk.Redis.csproj" />
+    <ProjectReference Include="../../src/Pipelogiq.Sdk.Postgres/Pipelogiq.Sdk.Postgres.csproj" />
   </ItemGroup>
 </Project>

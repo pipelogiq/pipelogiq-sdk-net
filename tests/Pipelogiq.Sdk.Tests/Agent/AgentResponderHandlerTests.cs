@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+
 using PipelogiqSDK.Agent.Handlers;
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Agent.Services;
@@ -85,7 +86,7 @@ public sealed class AgentResponderHandlerTests
         Assert.Contains("signalr", result.Result, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("conn-42", channel.LastTarget!.Address);
         Assert.Equal("Delivered response", channel.LastNotification!.Message);
-        Assert.False(context.Payload!.ContainsKey("agent:finalResponse"));
+        Assert.Equal("Delivered response", context.Payload!["agent:finalResponse"]);
     }
 
     [Fact]

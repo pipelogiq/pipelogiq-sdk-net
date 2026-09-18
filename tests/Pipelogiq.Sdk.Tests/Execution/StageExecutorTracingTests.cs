@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
+
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Abstractions;
 using PipelogiqSDK.Contracts;
 using PipelogiqSDK.Execution;
@@ -128,8 +130,8 @@ public sealed class StageExecutorTracingTests
 
     private static string GetContextItemValue(IStageResult result, string key)
     {
-        var item = Assert.Single(result.ContextItems!.Where(i =>
-            string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase)));
+        var item = Assert.Single(result.ContextItems!, i =>
+            string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase));
         return JsonSerializer.Deserialize<string>(item.Value) ?? item.Value;
     }
 

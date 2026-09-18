@@ -39,7 +39,7 @@ var transientRetry = new StageOptions
 var claimPipeline = await PipelineBuilder
     .Create("private-insurance.claim", options)
     .WithIdempotencyKey($"{correlationKey}:claim:v1")
-    .AddKeyword("correlation", correlationKey)
+    .AddLabel("correlation", correlationKey)
     .AddContextItem("tenantId", tenantId)
     .AddContextItem("privateInsuranceProcessId", processId)
     .AddContextItem("orderServiceId", orderServiceId)
@@ -66,7 +66,7 @@ Console.WriteLine(
 var cancellationPipeline = await PipelineBuilder
     .Create("private-insurance.cancel-reservation", options)
     .WithIdempotencyKey($"{correlationKey}:cancel:v1")
-    .AddKeyword("correlation", correlationKey)
+    .AddLabel("correlation", correlationKey)
     .AddContextItem("tenantId", tenantId)
     .AddContextItem("privateInsuranceProcessId", processId)
     .AddContextItem("correlationKey", correlationKey)

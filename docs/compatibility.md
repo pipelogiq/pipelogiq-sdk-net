@@ -1,37 +1,38 @@
 # Compatibility
 
+SDK `0.5.0` includes the audit hardening changes and requires the matching server changes and migrations before upgrading workers. See [migration](hardening-migration.md). Historical version pairs below describe earlier baselines.
+
 ## Target framework
 
 - SDK target framework: `net8.0`
 
 ## Breaking change policy (v0.x)
 
-This SDK is currently in preview (`0.x`).
+`0.5.0` is a release without a prerelease suffix. The SDK remains on the `0.x` version line; that version number alone does not make a package a preview.
 
 - Minor versions may include breaking API or behavior changes.
 - Patch versions are intended for backwards-compatible fixes.
 - Breaking changes are documented in `CHANGELOG.md`.
 
-If you need strict stability, pin an exact package version.
+Pin an exact package version and review the documented migration when upgrading.
 
 ## Packages
 
-From `0.4.1-preview.1` the SDK ships as three packages so an HTTP-only consumer
-never has a broker client on its dependency graph.
+All seven SDK packages use version `0.5.0`. The core and HTTP worker packages keep a broker client off the dependency graph of a consumer that references only those packages.
 
 | Package | What it is | Transport dependency |
 |---|---|---|
 | `PipelogiqSDK.Core` | Contracts, builders, the API client, stage execution | none |
 | `PipelogiqSDK` | The AMQP worker runtime, `PipelineRunner` | `RabbitMQ.Client` |
 | `PipelogiqSDK.Http` | The HTTP worker runtime, `HttpPipelineRunner` | none |
+| `PipelogiqSDK.Agent` | AI agent handlers, planners, tools and channels | AMQP runtime through `PipelogiqSDK` |
+| `PipelogiqSDK.Redis` | Redis agent session and memory stores | Agent package |
+| `PipelogiqSDK.Postgres` | PostgreSQL agent session and memory stores | Agent package |
+| `PipelogiqSDK.Testing` | Agent test harness and fixtures | Agent package |
 
-`PipelogiqSDK` depends on `PipelogiqSDK.Core`, so **an existing consumer changes
-nothing**: keep referencing `PipelogiqSDK`, keep calling `AddPipelogiq`, and every
-type stays in the namespace it was in. The public API is unchanged.
+`PipelogiqSDK` depends on `PipelogiqSDK.Core`. Existing AMQP consumers keep referencing `PipelogiqSDK` and calling `AddPipelogiq`; agent consumers also reference `PipelogiqSDK.Agent`. The `0.5.0` behavior and API changes are listed in the [migration guide](hardening-migration.md).
 
-Types did move assembly, which is a binary-breaking change even though it is
-source-compatible. Rebuild rather than dropping a new `PipelogiqSDK.dll` next to
-an old compiled consumer.
+The earlier package split moved types between assemblies. Rebuild consumers rather than dropping a new `PipelogiqSDK.dll` next to an old compiled consumer.
 
 Reference `PipelogiqSDK.Core` on its own when you create pipelines but do not run
 a worker — a web service that starts workflows, for example. Reference
@@ -44,7 +45,12 @@ executor with no runtime at all.
 
 ## Supported Pipelogiq server versions
 
-`0.5.0-preview.1` pairs with Pipelogiq server `v0.6.0-preview.1`.
+SDK `0.5.0` requires Pipelogiq server `v0.5.0` and its database migrations, as described in the [migration guide](hardening-migration.md). The server and both SDKs use the coordinated release version `0.5.0`.
+
+The earlier SDK `0.5.0-preview.1` development work referenced an unpublished
+server draft named `0.6.0-preview.1`. That draft was consolidated into server
+`v0.5.0`; it is not a separately available or supported server release. Use the
+coordinated `0.5.0` pair above.
 
 `0.4.0-preview.1` pairs with Pipelogiq server `v0.4.0-preview.1`.
 
@@ -94,4 +100,4 @@ An older SDK keeps working against the newer server, but its stages do not parti
 lease acquisition or result fencing and cannot opt into idempotent creation, error-code
 retry filtering or sensitive context.
 
-Because both platform and SDK are in active preview, validate SDK upgrades against your server environment before production rollout.
+Validate SDK upgrades against the matching server build and migrations before production rollout. This release aligns the server and SDK versions at `0.5.0`; dated preview release notes remain historical records.

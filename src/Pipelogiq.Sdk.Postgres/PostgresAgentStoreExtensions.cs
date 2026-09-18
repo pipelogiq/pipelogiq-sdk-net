@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+
 using PipelogiqSDK.Agent.Extensions;
 using PipelogiqSDK.Agent.Services;
 
@@ -17,14 +18,15 @@ public static class PostgresAgentStoreExtensions
     /// <param name="builder">Agent builder returned by AddPipelogiqAgent().</param>
     /// <param name="services">Service collection.</param>
     /// <param name="connectionString">Npgsql connection string.</param>
-    /// <param name="sessionTtl">How long a session survives without activity. Default: 2 hours.</param>
+    /// <param name="sessionTtl">How long a session survives after its last save (loads do not refresh TTL). Default: 2 hours.</param>
+    /// <param name="keyPrefix">Optional application/tenant namespace. Use consistently on all workers; changing it selects different stored data.</param>
     public static AgentBuilder UsePostgresSessionStore(
         this AgentBuilder builder,
         IServiceCollection services,
         string connectionString,
-        TimeSpan? sessionTtl = null)
+        TimeSpan? sessionTtl = null, string? keyPrefix = null)
     {
-        var store = new PostgresAgentSessionStore(connectionString, sessionTtl);
+        var store = new PostgresAgentSessionStore(connectionString, sessionTtl, keyPrefix);
         services.AddSingleton<IAgentSessionStore>(store);
         services.AddSingleton(store); // expose concrete type for EnsureSchemaAsync() calls
         return builder;
@@ -37,9 +39,9 @@ public static class PostgresAgentStoreExtensions
     public static AgentBuilder UsePostgresMemoryStore(
         this AgentBuilder builder,
         IServiceCollection services,
-        string connectionString)
+        string connectionString, string? keyPrefix = null)
     {
-        var store = new PostgresAgentMemoryStore(connectionString);
+        var store = new PostgresAgentMemoryStore(connectionString, keyPrefix);
         services.AddSingleton<IAgentMemoryStore>(store);
         services.AddSingleton(store); // expose concrete type for EnsureSchemaAsync() calls
         return builder;
@@ -52,10 +54,10 @@ public static class PostgresAgentStoreExtensions
         this AgentBuilder builder,
         IServiceCollection services,
         string connectionString,
-        TimeSpan? sessionTtl = null)
+        TimeSpan? sessionTtl = null, string? keyPrefix = null)
     {
-        builder.UsePostgresSessionStore(services, connectionString, sessionTtl);
-        builder.UsePostgresMemoryStore(services, connectionString);
+        builder.UsePostgresSessionStore(services, connectionString, sessionTtl, keyPrefix);
+        builder.UsePostgresMemoryStore(services, connectionString, keyPrefix);
         return builder;
     }
 }

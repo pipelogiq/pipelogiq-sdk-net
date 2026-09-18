@@ -33,6 +33,9 @@ public enum OverlapPolicy
 
     /// <summary>Cancel the in-flight pipeline, then create the new one.</summary>
     Replace,
+
+    /// <summary>Allow overlapping runs to execute independently.</summary>
+    Allow,
 }
 
 /// <summary>
@@ -99,7 +102,7 @@ public class ScheduleUpsertRequest
     public int? JitterSeconds { get; set; }
 
     /// <summary>Gets or sets the pipeline definition each firing creates.</summary>
-    public PipelineDto Definition { get; set; } = null!;
+    public ScheduleDefinition Definition { get; set; } = null!;
 }
 
 /// <summary>
@@ -140,6 +143,9 @@ public class ScheduleResponse
     /// schedule on every deploy is a no-op.
     /// </summary>
     public int DefinitionVersion { get; set; }
+
+    /// <summary>The stored business definition. Sensitive values are returned as [REDACTED].</summary>
+    public ScheduleDefinition? Definition { get; set; }
 
     /// <summary>Gets or sets the overlap policy.</summary>
     public string OverlapPolicy { get; set; } = null!;
@@ -227,6 +233,9 @@ public class ScheduleRunResponse
 
     /// <summary>Gets or sets the definition version this run used.</summary>
     public int DefinitionVersion { get; set; }
+
+    /// <summary>The stored business definition. Sensitive values are returned as [REDACTED].</summary>
+    public ScheduleDefinition? Definition { get; set; }
 
     /// <summary>Gets or sets the cause of a Failed run. The schedule keeps ticking.</summary>
     public string? Error { get; set; }

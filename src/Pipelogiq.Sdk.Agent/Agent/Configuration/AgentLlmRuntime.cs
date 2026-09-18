@@ -1,4 +1,5 @@
 using System.Text.Json;
+
 using PipelogiqSDK.Abstractions;
 
 namespace PipelogiqSDK.Agent.Configuration;
@@ -72,6 +73,7 @@ internal static class AgentLlmRuntime
             ApiBaseUrl = ResolveCriticApiBaseUrl(options, provider),
             Rubric = options.Critic.Rubric,
             MaxRejectionsPerStep = options.Critic.MaxRejectionsPerStep,
+            FailOpen = options.Critic.FailOpen,
         };
     }
 

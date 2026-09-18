@@ -53,8 +53,11 @@ public static class AgentPipelineBuilderExtensions
         AgentOrchestratorInput input,
         PipelogiqRunnerOptions? options = null)
     {
-        return PipelineBuilder
-            .Create("ai-agent", options)
+        // Preserve the legacy ambient overload until the next breaking release.
+#pragma warning disable CS0618
+        var builder = options is null ? PipelineBuilder.Create("ai-agent") : PipelineBuilder.Create("ai-agent", options);
+#pragma warning restore CS0618
+        return builder
             .WithAction(
                 stageName: "agent:orchestrator",
                 stageHandlerName: AgentConstants.OrchestratorHandlerName,

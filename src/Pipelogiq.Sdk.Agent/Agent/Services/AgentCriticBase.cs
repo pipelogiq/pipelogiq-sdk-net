@@ -1,4 +1,5 @@
 using System.Text.Json;
+
 using PipelogiqSDK.Agent.Models;
 
 namespace PipelogiqSDK.Agent.Services;
@@ -88,6 +89,8 @@ internal static class AgentCriticBase
             var paramsJson = JsonSerializer.Serialize(proposal.ToolCall.Params);
             sb.AppendLine("params: " + Shorten(paramsJson, MaxHistoryTurnChars));
         }
+        if (proposal.MutationsToConfirm?.Count > 0)
+            sb.AppendLine("mutationsToConfirm: " + JsonSerializer.Serialize(proposal.MutationsToConfirm));
         if (!string.IsNullOrWhiteSpace(proposal.Reasoning))
             sb.AppendLine("reasoning: " + Shorten(proposal.Reasoning, 1_000));
         if (!string.IsNullOrWhiteSpace(proposal.FinalAnswer))
@@ -102,16 +105,16 @@ internal static class AgentCriticBase
     {
         var verdict = new AgentCriticVerdict
         {
-            Decision = AgentCriticDecision.Approve,
+            Decision = AgentCriticDecision.Reject,
             RawVerdictJson = rawJson,
         };
 
         if (string.IsNullOrWhiteSpace(rawJson))
-            return verdict;
+            throw new InvalidOperationException("Critic returned an empty verdict.");
 
         var trimmed = ExtractJsonObject(rawJson);
         if (trimmed == null)
-            return verdict;
+            throw new InvalidOperationException("Critic returned a non-JSON verdict.");
 
         try
         {
@@ -124,9 +127,13 @@ internal static class AgentCriticBase
                 verdict.Decision = decisionText switch
                 {
                     "reject" or "rejected" or "deny" or "denied" => AgentCriticDecision.Reject,
-                    _ => AgentCriticDecision.Approve,
+                    "approve" or "approved" => AgentCriticDecision.Approve,
+                    _ => throw new InvalidOperationException("Critic returned an unknown decision."),
                 };
             }
+
+            if (!root.TryGetProperty("decision", out var validatedDecision) || validatedDecision.ValueKind != JsonValueKind.String)
+                throw new InvalidOperationException("Critic verdict is missing its decision.");
 
             if (root.TryGetProperty("feedback", out var feedbackEl) && feedbackEl.ValueKind == JsonValueKind.String)
                 verdict.Feedback = feedbackEl.GetString();
@@ -150,7 +157,7 @@ internal static class AgentCriticBase
         }
         catch (JsonException)
         {
-            // Malformed verdict — default to Approve to keep the loop progressing.
+            throw new InvalidOperationException("Critic returned invalid JSON.");
         }
 
         return verdict;

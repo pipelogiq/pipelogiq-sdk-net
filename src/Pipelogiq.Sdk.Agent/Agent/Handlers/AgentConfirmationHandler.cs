@@ -8,62 +8,22 @@ namespace PipelogiqSDK.Agent.Handlers;
 
 /// <summary>
 /// Built-in handler that pauses the pipeline to request user confirmation for mutations.
-/// Returns IsWaitingForApproval = true on first run.
-/// On resume, proceeds or skips mutations based on approval decision.
+/// Returns IsWaitingForApproval = true after notification. The server completes or skips
+/// this stage when resuming; the following think or planned stages handle the decision.
 /// </summary>
-public class AgentConfirmationHandler(IAgentNotificationRouter? notificationRouter = null) : IStageHandler<AgentConfirmationInput>
+public class AgentConfirmationHandler(IAgentNotificationRouter? notificationRouter = null,
+    IAgentLifecycleObserver? lifecycleObserver = null) : IStageHandler<AgentConfirmationInput>
 {
     /// <inheritdoc />
     public async Task<IStageResult> ExecuteAsync(AgentConfirmationInput input, IStageContext? context = null)
     {
-        // Check if this is a resume (approval decision present in context)
-        // TryGetValue<bool?> returns null if key missing, true/false if set
-        var approved = context.TryGetValue<bool?>(AgentConstants.ApprovalDecision);
-
-        if (approved.HasValue)
-        {
-            if (approved.Value)
-            {
-                context.LogInfo($"Confirmation approved [mutations={input.PendingMutations.Count}]");
-                if (context != null)
-                {
-                    context.Payload ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                    context.Payload[AgentConstants.ApprovedMutations] = input.PendingMutations;
-                }
-
-                return StageResult.Success("User approved. Proceeding with changes.");
-            }
-
-            // Rejected: store rejection message for the responder
-            var reason = context.TryGetValue<string>(AgentConstants.RejectionReason) ?? "User rejected the changes.";
-            context!.Payload ??= new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            context.Payload["agent:directAnswer"] = reason;
-            context.LogWarning($"Confirmation rejected [mutations={input.PendingMutations.Count}, reason={reason}]");
-
-            // Plan-and-execute mode: jump directly to responder stage (already exists)
-            var responderStageId = context.TryGetValue<int?>(AgentConstants.ResponderStageId);
-            if (!responderStageId.HasValue)
-            {
-                var appendedStageIds = context.TryGetValue<Dictionary<string, int>>(AgentConstants.AppendedStageIds);
-                if (appendedStageIds != null &&
-                    appendedStageIds.TryGetValue("agent:responder", out var mappedResponderStageId))
-                {
-                    responderStageId = mappedResponderStageId;
-                }
-            }
-            if (responderStageId.HasValue)
-            {
-                return new StageResultDto
-                {
-                    Result = "User rejected changes. Jumping to responder.",
-                    IsSuccess = true,
-                    NextStageId = responderStageId.Value,
-                };
-            }
-
-            // ReAct mode: no responder stage ID — the next AgentThinkHandler will finalize
-            return StageResult.Success("User rejected changes. Think stage will finalize.");
-        }
+        // The server completes/skips this stage on approval/rejection. A new confirmation
+        // never trusts a previous pipeline-wide approval flag.
+        if (context == null) return StageResult.InvalidState("Confirmation requires a stage context.");
+        context.Payload ??= new(StringComparer.OrdinalIgnoreCase);
+        context.Payload[AgentConstants.PendingApprovalMutations] = input.PendingMutations;
+        context.Payload[AgentConstants.ApprovalDecisionConsumed] = false;
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
 
         // First run — send confirmation request to client
         var pipelineId = context?.PipelineId;
@@ -87,7 +47,7 @@ public class AgentConfirmationHandler(IAgentNotificationRouter? notificationRout
             return StageResult.Error("Unable to deliver confirmation request because the notification router is unavailable.");
         }
 
-        var dispatch = await notificationRouter.NotifyAsync(context, notification);
+        var dispatch = await notificationRouter.NotifyAsync(context, notification, ct);
         if (!dispatch.Delivered)
         {
             StorePendingNotification(context, notification);
@@ -95,6 +55,22 @@ public class AgentConfirmationHandler(IAgentNotificationRouter? notificationRout
             return StageResult.Error($"Unable to deliver confirmation request. {dispatch.FailureReason}");
         }
 
+        if (lifecycleObserver != null)
+        {
+            try
+            {
+                await lifecycleObserver.OnApprovalRequestedAsync(new AgentApprovalLifecycleEvent
+                {
+                    StageId = stageId?.ToString() ?? string.Empty,
+                    SessionId = context.TryGetValue<string>(AgentConstants.SessionId),
+                    Description = description,
+                }, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { /* Observer failures cannot change approval state. */ }
+        }
+
+        // One event per successfully delivered request attempt; delivery can be retried.
         // Return waiting state — pipeline pauses here
         context.LogInfo($"Confirmation delivered via channel '{dispatch.Channel}'. Waiting for approval.");
         return new StageResultDto

@@ -1,17 +1,6 @@
 namespace PipelogiqSDK.Contracts;
 
-/// <summary>
-/// Represents a key-value keyword pair.
-/// </summary>
-public class KeywordDto
+/// <summary>Legacy wire DTO name for a label. Use LabelDto and the Labels/AddLabel surface in new code.</summary>
+public class KeywordDto : LabelDto
 {
-    /// <summary>
-    /// Gets or sets keyword key.
-    /// </summary>
-    public string Key { get; set; } = null!;
-
-    /// <summary>
-    /// Gets or sets keyword value.
-    /// </summary>
-    public string Value { get; set; } = null!;
 }

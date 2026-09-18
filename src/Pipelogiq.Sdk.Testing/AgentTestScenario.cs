@@ -72,4 +72,11 @@ public sealed class AgentTestScenario
         _planner.SetSynthesizeResponse(response);
         return this;
     }
+    /// <summary>Scripts a plan for plan-and-execute mode.</summary>
+    public AgentTestScenario WithPlan(params AgentToolCall[] calls)
+    {
+        _planner.SetPlan(new AgentPlan { ToolCalls = calls.ToList() });
+        return this;
+    }
+
 }

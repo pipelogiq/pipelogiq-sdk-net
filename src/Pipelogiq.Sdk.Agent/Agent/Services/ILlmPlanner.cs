@@ -34,6 +34,7 @@ public interface ILlmPlanner
     /// <param name="tools">Available tool definitions.</param>
     /// <param name="requireConfirmationForMutations">Whether to ask for confirmation before mutations.</param>
     /// <param name="systemPrompt">Optional domain-specific system prompt.</param>
+    /// <param name="attachments">Current message attachments sent with each stateless model request.</param>
     /// <param name="ct">Cancellation token.</param>
     Task<AgentThinkDecision> ThinkAsync(
         string originalMessage,

@@ -1,7 +1,6 @@
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Contracts;
-using PipelogiqSDK.Execution;
 
 namespace PipelogiqSDK.Api;
 
@@ -13,21 +12,18 @@ public class PipelogiqApiClient : BaseApiClient
     private readonly string? _apiKey;
 
     /// <summary>
-    /// Initializes a client from runner options.
+    /// Creates a client over a caller-owned <see cref="HttpClient"/>.
+    /// This is the constructor <c>AddPipelogiqCore</c> registers with its HTTP client factory.
     /// </summary>
-    /// <param name="options">Runner options.</param>
-    /// <summary>
-    /// Creates a client over an <see cref="HttpClient"/> supplied by <c>IHttpClientFactory</c>.
-    /// This is the constructor <c>AddPipelogiqCore</c> registers.
-    /// </summary>
+    /// <param name="httpClient">Transport whose lifetime and default settings remain owned by the caller.</param>
+    /// <param name="options">Endpoint, credentials, and per-request timeout.</param>
     public PipelogiqApiClient(HttpClient httpClient, PipelogiqRunnerOptions options)
-        : base(httpClient, options.ApiUrl, options.ApiKey)
+        : base(httpClient, options.ApiUrl, options.ApiKey, options.ApiTimeout)
     {
         _apiKey = options.ApiKey;
-        if (!string.IsNullOrWhiteSpace(GlobalRunnerContext.Token))
-            SetBearerToken(GlobalRunnerContext.Token);
     }
 
+    /// <summary>Creates an owned HTTP client using the endpoint, credentials, timeout, and TLS policy in the options.</summary>
     public PipelogiqApiClient(PipelogiqRunnerOptions options)
         : base(
             options.ApiUrl,
@@ -43,6 +39,7 @@ public class PipelogiqApiClient : BaseApiClient
     /// </summary>
     /// <param name="baseUrl">Base API URL.</param>
     /// <param name="apiKey">Optional API key.</param>
+    /// <param name="allowInsecureServerCertificate">Allows untrusted server certificates for explicit development configurations.</param>
     public PipelogiqApiClient(
         string baseUrl,
         string? apiKey = null,
@@ -68,7 +65,9 @@ public class PipelogiqApiClient : BaseApiClient
     /// <returns>Created pipeline response.</returns>
     public Task<PipelineResponse> PostPipelineAsync(PipelineDto pipeline, CancellationToken ct = default)
     {
-        return PostAsync<PipelineResponse>("pipelines", pipeline, ct);
+        var request = PipelineRequestMapper.ToCreateRequest(pipeline, includeApiKey: true);
+        request.ApiKey ??= _apiKey;
+        return PostAsync<PipelineResponse>("pipelines", request, ct, BuildApiKeyHeaders(request.ApiKey));
     }
 
     /// <summary>
@@ -84,14 +83,7 @@ public class PipelogiqApiClient : BaseApiClient
         ArgumentNullException.ThrowIfNull(pipeline);
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeline.IdempotencyKey);
 
-        var request = new IdempotentPipelineCreateRequest
-        {
-            Name = pipeline.Name,
-            IdempotencyKey = pipeline.IdempotencyKey!,
-            Stages = pipeline.Stages,
-            PipelineKeywords = pipeline.PipelineKeywords,
-            PipelineContextItems = pipeline.PipelineContextItems,
-        };
+        var request = PipelineRequestMapper.ToCreateRequest(pipeline, includeApiKey: false);
 
         var response = await PostAsync<IdempotentPipelineCreateResponse>(
             "pipelines/idempotent",
@@ -115,7 +107,7 @@ public class PipelogiqApiClient : BaseApiClient
     /// <returns>Created event pipeline response.</returns>
     public Task<PipelineResponse> PostEventAsync(PipelineDto pipeline, CancellationToken ct = default)
     {
-        return PostAsync<PipelineResponse>("pipelines", pipeline, ct);
+        return PostPipelineAsync(pipeline, ct);
     }
 
     /// <summary>
@@ -126,7 +118,16 @@ public class PipelogiqApiClient : BaseApiClient
     /// <returns>Created log payload.</returns>
     public Task<LogDto> PostLogAsync(LogDto logDto, CancellationToken ct = default)
     {
-        return PostAsync<LogDto>("logs", logDto, ct);
+        ArgumentNullException.ThrowIfNull(logDto);
+        var request = new LogDto
+        {
+            ApiKey = logDto.ApiKey ?? _apiKey!,
+            Message = logDto.Message,
+            LogLevel = logDto.LogLevel,
+            Created = logDto.Created,
+            Keywords = logDto.Keywords,
+        };
+        return PostAsync<LogDto>("logs", request, ct, BuildApiKeyHeaders(request.ApiKey));
     }
 
     /// <summary>
@@ -204,6 +205,8 @@ public class PipelogiqApiClient : BaseApiClient
         AppendStagesRequest request,
         CancellationToken ct = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pipelineId);
+        ArgumentNullException.ThrowIfNull(request);
         return PostAsync<AppendStagesResponse>($"pipelines/{pipelineId}/stages", request, ct);
     }
 
@@ -298,6 +301,8 @@ public class PipelogiqApiClient : BaseApiClient
         string? rejectionReason = null,
         CancellationToken ct = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(stageId);
+        if (!approved) ArgumentException.ThrowIfNullOrWhiteSpace(rejectionReason);
         var request = new ResumeStageRequest { Approved = approved, RejectionReason = rejectionReason };
         return PostAsync($"stages/{stageId}/resume", request, ct);
     }
@@ -335,7 +340,8 @@ public class PipelogiqApiClient : BaseApiClient
             "jobs/pull",
             new PullJobRequest { Queue = queue.Trim(), WaitSeconds = waitSeconds },
             ct,
-            WorkerSessionHeaders(workerSessionToken));
+            WorkerSessionHeaders(workerSessionToken),
+            additionalTimeout: TimeSpan.FromSeconds(waitSeconds));
     }
 
     /// <summary>
@@ -384,7 +390,7 @@ public class PipelogiqApiClient : BaseApiClient
 
         return PostAsync<StageResultAcceptedResponse>(
             $"stages/{result.StageId}/result",
-            result,
+            PipelineRequestMapper.NormalizeResult(result),
             ct,
             WorkerSessionHeaders(workerSessionToken));
     }
@@ -409,9 +415,27 @@ public class PipelogiqApiClient : BaseApiClient
         ScheduleUpsertRequest request,
         CancellationToken ct = default)
     {
+        return PutScheduleAsync(name, request, null, ct);
+    }
+
+    internal Task<ScheduleResponse> PutScheduleAsync(string name, ScheduleUpsertRequest request, string? apiKey, CancellationToken ct)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(request);
-        return PutAsync<ScheduleResponse>($"schedules/{Uri.EscapeDataString(name.Trim())}", request, ct);
+        var sanitized = new ScheduleUpsertRequest
+        {
+            Kind = request.Kind,
+            CronExpression = request.CronExpression,
+            TimeZone = request.TimeZone,
+            IntervalSeconds = request.IntervalSeconds,
+            RunAt = request.RunAt,
+            OverlapPolicy = request.OverlapPolicy,
+            CatchupPolicy = request.CatchupPolicy,
+            CatchupMax = request.CatchupMax,
+            JitterSeconds = request.JitterSeconds,
+            Definition = PipelineRequestMapper.SanitizeScheduleDefinition(request.Definition),
+        };
+        return PutAsync<ScheduleResponse>($"schedules/{Uri.EscapeDataString(name.Trim())}", sanitized, ct, BuildApiKeyHeaders(apiKey));
     }
 
     /// <summary>
@@ -441,7 +465,9 @@ public class PipelogiqApiClient : BaseApiClient
         int? limit = null,
         CancellationToken ct = default)
     {
+        if (limit is < 1 or > 200) throw new ArgumentOutOfRangeException(nameof(limit));
         var query = new List<string>();
+        if (status.HasValue && !Enum.IsDefined(status.Value)) throw new ArgumentOutOfRangeException(nameof(status));
         if (status.HasValue)
             query.Add($"status={status.Value}");
         if (!string.IsNullOrWhiteSpace(cursor))
@@ -469,6 +495,7 @@ public class PipelogiqApiClient : BaseApiClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
+        if (limit is < 1 or > 200) throw new ArgumentOutOfRangeException(nameof(limit));
         var query = new List<string>();
         if (!string.IsNullOrWhiteSpace(cursor))
             query.Add($"cursor={Uri.EscapeDataString(cursor.Trim())}");
@@ -550,7 +577,7 @@ public class PipelogiqApiClient : BaseApiClient
 
     private string ResolveApiKey()
     {
-        var value = _apiKey ?? GlobalRunnerContext.Token;
+        var value = _apiKey;
         if (string.IsNullOrWhiteSpace(value))
             throw new InvalidOperationException("API key is required for worker bootstrap.");
 
@@ -605,17 +632,4 @@ public class PipelogiqApiClient : BaseApiClient
         };
     }
 
-    private sealed class IdempotentPipelineCreateRequest
-    {
-        public string Name { get; set; } = null!;
-
-        [Newtonsoft.Json.JsonProperty("idempotencyKey")]
-        public string IdempotencyKey { get; set; } = null!;
-
-        public List<StageInfo>? Stages { get; set; }
-
-        public List<KeywordDto>? PipelineKeywords { get; set; }
-
-        public List<ContextItem>? PipelineContextItems { get; set; }
-    }
 }

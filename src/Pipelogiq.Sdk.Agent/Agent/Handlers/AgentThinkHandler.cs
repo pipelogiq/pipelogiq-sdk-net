@@ -5,6 +5,7 @@ using PipelogiqSDK.Agent.Services;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Contracts;
 using PipelogiqSDK.StageHelper;
+
 using System.Net;
 using System.Text.Json;
 
@@ -25,7 +26,8 @@ public class AgentThinkHandler(
     PipelogiqApiClient apiClient,
     IAgentNotificationRouter? notificationRouter = null,
     IAgentMemoryStore? memoryStore = null,
-    IAgentSessionStore? sessionStore = null) : IStageHandler
+    IAgentSessionStore? sessionStore = null,
+    IAgentLifecycleObserver? lifecycleObserver = null) : IStageHandler
 {
     private const int RateLimitRetryIntervalSeconds = 120;
     private const int RateLimitMaxRetries = 30;
@@ -35,25 +37,14 @@ public class AgentThinkHandler(
     {
         var pipelineId = context?.PipelineId
             ?? throw new InvalidOperationException("PipelineId is required for AgentThinkHandler.");
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
+        ct.ThrowIfCancellationRequested();
         var sessionId = context.TryGetValue<string>(AgentConstants.SessionId);
 
         // Guard: prevent infinite loops
         var stepCount = context.TryGetValue<int>(AgentConstants.ThinkStepCount);
         stepCount++;
-        SetContextValue(context, AgentConstants.ThinkStepCount, stepCount);
         context.LogInfo($"Think step started [step={stepCount}, pipelineId={pipelineId}, sessionId={sessionId ?? "-"}]");
-
-        if (stepCount > agentOptions.MaxThinkSteps)
-        {
-            SetContextValue(context, "agent:directAnswer",
-                $"Agent reached the maximum number of reasoning steps ({agentOptions.MaxThinkSteps}).");
-            context.LogWarning($"Think limit reached [step={stepCount}, max={agentOptions.MaxThinkSteps}]");
-            var appendedStages = await EnsureResponderStageAppendedAsync(pipelineId, context);
-            var output = AgentUsageContextHelper.BuildStageOutput(
-                $"Max think steps ({agentOptions.MaxThinkSteps}) reached — responder appended.",
-                context);
-            return StageResult.Success(output, appendedStages);
-        }
 
         if (await HasFollowUpStagesAsync(pipelineId, context))
         {
@@ -113,7 +104,11 @@ public class AgentThinkHandler(
 
             // Approved — extract ApprovedMutations from the last confirmation_requested turn
             // so TryConsumeApprovedMutation can match them and skip re-confirmation.
-            ExtractAndSetApprovedMutations(history, context);
+            var pending = context.TryGetValue<List<AgentToolCall>>(AgentConstants.PendingApprovalMutations);
+            if (pending?.Count > 0)
+                SetContextValue(context, AgentConstants.ApprovedMutations, pending);
+            else
+                ExtractAndSetApprovedMutations(history, context); // legacy saved runs
 
             // Pipeline context is append-only in persisted stages. Mark the approval as
             // consumed explicitly; removing the key from Payload is not enough for later stages.
@@ -147,7 +142,19 @@ public class AgentThinkHandler(
                 },
                 history,
                 context,
-                continueThinkingAfterTool: false);
+                continueThinkingAfterTool: context.TryGetValue<List<AgentToolCall>>(AgentConstants.ApprovedMutations)?.Count > 0);
+        }
+
+        if (stepCount > agentOptions.MaxThinkSteps)
+        {
+            SetContextValue(context, "agent:directAnswer",
+                $"Agent reached the maximum number of reasoning steps ({agentOptions.MaxThinkSteps}).");
+            context.LogWarning($"Think limit reached [step={stepCount}, max={agentOptions.MaxThinkSteps}]");
+            var appendedStages = await EnsureResponderStageAppendedAsync(pipelineId, context);
+            var output = AgentUsageContextHelper.BuildStageOutput(
+                $"Max think steps ({agentOptions.MaxThinkSteps}) reached — responder appended.",
+                context);
+            return StageResult.Success(output, appendedStages);
         }
 
         // Check for tool loop: if any single tool has failed 3 times in a row,
@@ -162,7 +169,7 @@ public class AgentThinkHandler(
             SetContextValue(context, AgentConstants.TerminalFailureCode, "TOOL_LOOP");
             context.LogWarning($"Tool loop detected [tool={loopingTool}, consecutiveFailures>={MaxConsecutiveToolFailures}]");
             var appendedStages = await EnsureResponderStageAppendedAsync(pipelineId, context);
-            return StageResult.Error(
+            return StageResult.TerminalError(
                 AgentUsageContextHelper.BuildStageOutput(
                     $"Tool loop detected for '{loopingTool}' — responder appended.",
                     context),
@@ -171,15 +178,15 @@ public class AgentThinkHandler(
         }
 
         // Check token budget before calling the LLM
-        if (IsTokenBudgetExceeded(context))
+        if (await AgentBudgetGuard.IsExceededAsync(context, agentOptions, lifecycleObserver, ct))
         {
             SetContextValue(context, "agent:directAnswer",
-                "The agent stopped because the token or cost budget for this session was exceeded.");
+                "The agent stopped because the token or cost budget for this run was exceeded.");
             SetContextValue(context, AgentConstants.TerminalFailure, true);
             SetContextValue(context, AgentConstants.TerminalFailureCode, "BUDGET_EXCEEDED");
             context.LogWarning("Token or cost budget exceeded. Switching to responder.");
             var appendedStages = await EnsureResponderStageAppendedAsync(pipelineId, context);
-            return StageResult.Error(
+            return StageResult.TerminalError(
                 AgentUsageContextHelper.BuildStageOutput(
                     "Token budget exceeded — responder appended.",
                     context),
@@ -194,11 +201,8 @@ public class AgentThinkHandler(
         var systemPrompt = await BuildSystemPromptWithMemoryAsync(originalMessage, context);
         var runOverrides = AgentLlmRuntime.GetRunOverrides(context);
 
-        // Attachments (images, PDFs) are only relevant on the first think step.
-        // On subsequent steps the conversation history already carries full context.
-        var attachments = stepCount == 1
-            ? context.TryGetValue<List<AgentAttachment>>(AgentConstants.Attachments)
-            : null;
+        // Every request must include the current message's attachments: providers are stateless.
+        var attachments = context.TryGetValue<List<AgentAttachment>>(AgentConstants.Attachments);
 
         AgentThinkDecision decision;
         try
@@ -210,7 +214,7 @@ public class AgentThinkHandler(
                 tools,
                 agentOptions.RequireConfirmationForMutations,
                 systemPrompt,
-                attachments);
+                attachments, ct);
         }
         catch (HttpRequestException ex) when (AgentLlmHttpErrorClassifier.IsRateLimit(ex))
         {
@@ -221,10 +225,12 @@ public class AgentThinkHandler(
         catch (HttpRequestException ex) when (AgentLlmHttpErrorClassifier.IsInvalidRequest(ex))
         {
             context.LogError($"LLM planner rejected the request as invalid [{ex.Message.ToLogPreview(400)}]");
-            return StageResult.Error(
+            return StageResult.TerminalError(
                 AgentUsageContextHelper.BuildStageOutput(ex.Message, context),
                 AgentLlmHttpErrorClassifier.InvalidRequestErrorCode);
         }
+
+        SetContextValue(context, AgentConstants.ThinkStepCount, stepCount);
 
         // Accumulate token usage in context
         AgentUsageContextHelper.RecordLlmCall(context, decision.TokenUsage);
@@ -248,7 +254,7 @@ public class AgentThinkHandler(
                 Action = AgentThinkAction.NeedConfirmation,
                 MutationsToConfirm = [decision.ToolCall],
                 Reasoning = "Mutation requires explicit user confirmation by runtime policy.",
-                RawDecisionJson = decision.RawDecisionJson ?? JsonSerializer.Serialize(new
+                RawDecisionJson = JsonSerializer.Serialize(new
                 {
                     action = "need_confirmation",
                     mutations = new[]
@@ -264,8 +270,7 @@ public class AgentThinkHandler(
                 }),
             };
 
-            SetContextValue(context, AgentConstants.ConversationHistory, history);
-            return await HandleNeedConfirmationAsync(pipelineId, forcedDecision, history, context);
+            decision = forcedDecision;
         }
 
         SetContextValue(context, AgentConstants.ConversationHistory, history);
@@ -384,6 +389,9 @@ public class AgentThinkHandler(
             Content = decision.RawDecisionJson,
         });
         SetContextValue(context, AgentConstants.ConversationHistory, history);
+
+        SetContextValue(context, AgentConstants.ApprovalDecisionConsumed, false);
+        SetContextValue(context, AgentConstants.PendingApprovalMutations, decision.MutationsToConfirm!);
 
         // After confirmation, the think stage resumes the loop
         context.LogInfo(
@@ -679,27 +687,6 @@ public class AgentThinkHandler(
 
     // ── Token budget ─────────────────────────────────────────────────────────
 
-    private bool IsTokenBudgetExceeded(IStageContext? context)
-    {
-        var budget = agentOptions.TokenBudget;
-
-        if (budget.MaxInputTokensPerSession.HasValue)
-        {
-            var totalInput = context.TryGetValue<int>(AgentConstants.SessionTotalInputTokens);
-            if (totalInput >= budget.MaxInputTokensPerSession.Value)
-                return true;
-        }
-
-        if (budget.MaxCostUsdPerSession.HasValue)
-        {
-            var totalCost = context.TryGetValue<decimal>(AgentConstants.SessionEstimatedCostUsd);
-            if (totalCost >= budget.MaxCostUsdPerSession.Value)
-                return true;
-        }
-
-        return false;
-    }
-
     // ── Session history (cross-pipeline continuity) ──────────────────────────
 
     /// <summary>Maximum previous turns to carry into the new pipeline to stay within token budget.</summary>
@@ -711,10 +698,11 @@ public class AgentThinkHandler(
     {
         if (sessionStore == null) return null;
 
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
         var sessionId = context.TryGetValue<string>(AgentConstants.SessionId);
         if (string.IsNullOrEmpty(sessionId)) return null;
 
-        var previous = await sessionStore.LoadAsync(sessionId);
+        var previous = await sessionStore.LoadAsync(sessionId, ct);
         if (previous == null || previous.Count == 0)
         {
             context?.LogInfo($"No prior session history found [sessionId={sessionId}]");
@@ -780,10 +768,11 @@ public class AgentThinkHandler(
         // Recall long-term memories
         if (memoryStore != null)
         {
+            var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
             var sessionId = context.TryGetValue<string>(AgentConstants.SessionId);
             if (!string.IsNullOrEmpty(sessionId))
             {
-                var memories = await memoryStore.RecallAsync(sessionId, userMessage);
+                var memories = await memoryStore.RecallAsync(sessionId, userMessage, ct: ct);
                 if (memories.Count > 0)
                 {
                     if (sb.Length > 0) sb.AppendLine();
@@ -860,7 +849,7 @@ public class AgentThinkHandler(
             PipelineId = context?.PipelineId,
         };
 
-        await notificationRouter.NotifyAsync(context, notification, cancellationToken);
+        await notificationRouter.NotifyAsync(context, notification, (context as IStageExecutionContext)?.CancellationToken ?? cancellationToken);
     }
 
     // ── Retry deduplication ─────────────────────────────────────────────────
@@ -873,12 +862,13 @@ public class AgentThinkHandler(
 
         try
         {
-            var pipeline = await apiClient.GetPipelineAsync(pipelineId);
+            var pipeline = await apiClient.GetPipelineAsync(pipelineId, (context as IStageExecutionContext)?.CancellationToken ?? default);
             return pipeline?.Stages?.Any(s =>
                 s.Id > currentStageId.Value &&
                 (s.Status is "NotStarted" or "Pending") &&
                 (s.Name?.StartsWith("agent:", StringComparison.OrdinalIgnoreCase) ?? false)) ?? false;
         }
+        catch (OperationCanceledException) when ((context as IStageExecutionContext)?.CancellationToken.IsCancellationRequested == true) { throw; }
         catch
         {
             return false;

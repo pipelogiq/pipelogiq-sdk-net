@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+
 using OpenTelemetry.Metrics;
+
 using PipelogiqSDK.Agent.Configuration;
 using PipelogiqSDK.Agent.Extensions;
 using PipelogiqSDK.Agent.Models;
@@ -38,8 +40,8 @@ var host = Host.CreateDefaultBuilder(args)
         // ── 1. Pipelogiq core ────────────────────────────────────────────────
         services.AddPipelogiq(new PipelogiqRunnerOptions
         {
-            ApiKey     = Env("PIPELOGIQ_API_KEY"),
-            ApiUrl     = Env("PIPELOGIQ_API_URL", "http://localhost:8081"),
+            ApiKey = Env("PIPELOGIQ_API_KEY"),
+            ApiUrl = Env("PIPELOGIQ_API_URL", "http://localhost:8081"),
             WorkerName = Env("WORKER_NAME", "production-worker"),
         });
 
@@ -47,25 +49,25 @@ var host = Host.CreateDefaultBuilder(args)
         var agentBuilder = services.AddPipelogiqAgent(agent =>
         {
             agent.LlmProvider = AgentLlmProvider.Anthropic;
-            agent.LlmApiKey   = Env("ANTHROPIC_API_KEY");
-            agent.LlmModel    = "claude-sonnet-4-6";
+            agent.LlmApiKey = Env("ANTHROPIC_API_KEY");
+            agent.LlmModel = "claude-sonnet-4-6";
 
             agent.ModelRouter = new AgentModelRouter
             {
-                PlanModel       = "claude-haiku-4-5-20251001",
-                ThinkModel      = "claude-sonnet-4-6",
+                PlanModel = "claude-haiku-4-5-20251001",
+                ThinkModel = "claude-sonnet-4-6",
                 SynthesizeModel = "claude-haiku-4-5-20251001",
             };
 
             agent.TokenBudget = new AgentTokenBudget
             {
-                EnablePromptCaching  = true,
-                MaxCostUsdPerSession = 0.50m,
+                EnablePromptCaching = true,
+                MaxCostUsdPerRun = 0.50m,
             };
 
-            agent.UseReActMode                    = true;
-            agent.RequireConfirmationForMutations  = true;
-            agent.MaxThinkSteps                   = 15;
+            agent.UseReActMode = true;
+            agent.RequireConfirmationForMutations = true;
+            agent.MaxThinkSteps = 15;
 
             agent.SystemPrompt = """
                 You are a helpful assistant. Follow the user's instructions carefully.

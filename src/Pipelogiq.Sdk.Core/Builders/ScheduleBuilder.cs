@@ -1,5 +1,6 @@
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Contracts;
+using PipelogiqSDK.Execution;
 
 namespace PipelogiqSDK.Builders;
 
@@ -23,15 +24,16 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     private string _timeZone = "UTC";
     private int? _intervalSeconds;
     private DateTimeOffset? _runAt;
-    private OverlapPolicy _overlapPolicy = OverlapPolicy.Skip;
-    private CatchupPolicy _catchupPolicy = CatchupPolicy.None;
+    private OverlapPolicy? _overlapPolicy;
+    private CatchupPolicy? _catchupPolicy;
     private int? _catchupMax;
     private int? _jitterSeconds;
 
     private ScheduleBuilder(string name, PipelogiqRunnerOptions? options) : base(options)
     {
-        _name = name;
-        _definition = PipelineBuilder.Create(name, options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        _name = name.Trim();
+        _definition = PipelineBuilder.Create(name, options ?? GlobalRunnerContext.ResolveLegacyOptions());
     }
 
     /// <summary>
@@ -39,9 +41,12 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// application and matched case-insensitively.
     /// </summary>
     /// <param name="name">Schedule name.</param>
-    /// <param name="options">Optional runner options.</param>
     /// <returns>Configured schedule builder.</returns>
-    public static ScheduleBuilder Create(string name, PipelogiqRunnerOptions? options = null)
+    [Obsolete("Pass explicit PipelogiqRunnerOptions. Ambient builder configuration is deprecated.")]
+    public static ScheduleBuilder Create(string name) => new(name, null);
+
+    /// <summary>Creates an application-scoped schedule builder with explicit connection options.</summary>
+    public static ScheduleBuilder Create(string name, PipelogiqRunnerOptions options)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         return new ScheduleBuilder(name.Trim(), options);
@@ -83,9 +88,9 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>Current builder instance.</returns>
     public ScheduleBuilder Every(TimeSpan interval)
     {
-        var seconds = (int)Math.Round(interval.TotalSeconds);
-        if (seconds < 10)
-            throw new ArgumentOutOfRangeException(nameof(interval), "The minimum interval is 10 seconds.");
+        if (interval.TotalSeconds < 10 || interval.TotalSeconds > int.MaxValue || interval.Ticks % TimeSpan.TicksPerSecond != 0)
+            throw new ArgumentOutOfRangeException(nameof(interval), "Interval must be whole seconds, between 10 and Int32.MaxValue.");
+        var seconds = (int)interval.TotalSeconds;
 
         _kind = ScheduleKind.Interval;
         _intervalSeconds = seconds;
@@ -101,6 +106,7 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>Current builder instance.</returns>
     public ScheduleBuilder RunOnceAt(DateTimeOffset runAt)
     {
+        if (runAt <= DateTimeOffset.UtcNow) throw new ArgumentOutOfRangeException(nameof(runAt), "Run time must be in the future.");
         _kind = ScheduleKind.Once;
         _runAt = runAt;
         _cronExpression = null;
@@ -115,6 +121,7 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>Current builder instance.</returns>
     public ScheduleBuilder WithOverlapPolicy(OverlapPolicy policy)
     {
+        if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
         _overlapPolicy = policy;
         return this;
     }
@@ -128,7 +135,8 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>Current builder instance.</returns>
     public ScheduleBuilder Catchup(CatchupPolicy policy, int? max = null)
     {
-        if (max is <= 0)
+        if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
+        if (max is <= 0 or > 1000)
             throw new ArgumentOutOfRangeException(nameof(max), "The catch-up budget must be positive.");
 
         _catchupPolicy = policy;
@@ -145,11 +153,34 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>Current builder instance.</returns>
     public ScheduleBuilder Jitter(TimeSpan jitter)
     {
-        var seconds = (int)Math.Round(jitter.TotalSeconds);
-        if (seconds < 0)
-            throw new ArgumentOutOfRangeException(nameof(jitter), "Jitter must not be negative.");
+        if (jitter.TotalSeconds < 0 || jitter.TotalSeconds > 3600 || jitter.Ticks % TimeSpan.TicksPerSecond != 0)
+            throw new ArgumentOutOfRangeException(nameof(jitter), "Jitter must be whole seconds between 0 and 3600.");
+        var seconds = (int)jitter.TotalSeconds;
 
         _jitterSeconds = seconds;
+        return this;
+    }
+
+    /// <summary>Adds an action stage with options and no input, inferring the handler from the type.</summary>
+    public ScheduleBuilder WithAction<TAction>(string stageName, StageOptions options) where TAction : class
+        => WithAction<TAction>(stageName, null, options);
+
+    /// <summary>Adds an action stage without input or options, using the handler type name as its stage name.</summary>
+    public ScheduleBuilder WithAction<TAction>() where TAction : class
+        => WithAction<TAction>(typeof(TAction).Name);
+
+    /// <summary>Adds an action stage with options and no input, using the handler type name as its stage name.</summary>
+    public ScheduleBuilder WithAction<TAction>(StageOptions options) where TAction : class
+        => WithAction<TAction>(typeof(TAction).Name, null, options);
+
+    /// <summary>Adds an action stage with explicit names and options, without input.</summary>
+    public ScheduleBuilder WithAction(string stageName, string handlerName, StageOptions options)
+        => WithAction(stageName, handlerName, null, options);
+
+    /// <summary>Adds an event stage, inferring its handler from the event type.</summary>
+    public ScheduleBuilder AsEvent<TEvent>(string eventName) where TEvent : class
+    {
+        _definition.AsEvent<TEvent>(eventName);
         return this;
     }
 
@@ -188,18 +219,10 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
         return this;
     }
 
-    /// <summary>
-    /// Adds a keyword to every pipeline this schedule creates.
-    /// </summary>
-    /// <param name="key">Keyword key.</param>
-    /// <param name="value">Keyword value.</param>
-    /// <returns>Current builder instance.</returns>
-    public new ScheduleBuilder AddKeyword(string key, string value)
+    /// <summary>Adds a classification label to every pipeline created by this schedule.</summary>
+    public override ScheduleBuilder AddLabel(string key, string value)
     {
-        // Deliberately hides the base member: a keyword belongs on the stored
-        // definition, which is what each firing creates, not on the upsert
-        // envelope.
-        _definition.AddKeyword(key, value);
+        _definition.AddLabel(key, value);
         return this;
     }
 
@@ -209,7 +232,7 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <param name="key">Context key.</param>
     /// <param name="value">Context value.</param>
     /// <returns>Current builder instance.</returns>
-    public new ScheduleBuilder AddContextItem(string key, object value)
+    public override ScheduleBuilder AddContextItem(string key, object value)
     {
         _definition.AddContextItem(key, value);
         return this;
@@ -221,7 +244,7 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <param name="key">Context key.</param>
     /// <param name="value">Context value.</param>
     /// <returns>Current builder instance.</returns>
-    public new ScheduleBuilder AddSensitiveContextItem(string key, object value)
+    public override ScheduleBuilder AddSensitiveContextItem(string key, object value)
     {
         _definition.AddSensitiveContextItem(key, value);
         return this;
@@ -232,7 +255,7 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// </summary>
     /// <param name="apiKey">API key value.</param>
     /// <returns>Current builder instance.</returns>
-    public new ScheduleBuilder SetApiKey(string apiKey)
+    public override ScheduleBuilder SetApiKey(string apiKey)
     {
         base.SetApiKey(apiKey);
         _definition.SetApiKey(apiKey);
@@ -254,11 +277,11 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
             TimeZone = _timeZone,
             IntervalSeconds = _intervalSeconds,
             RunAt = _runAt,
-            OverlapPolicy = _overlapPolicy.ToString(),
-            CatchupPolicy = _catchupPolicy.ToString(),
+            OverlapPolicy = _overlapPolicy?.ToString(),
+            CatchupPolicy = _catchupPolicy?.ToString(),
             CatchupMax = _catchupMax,
             JitterSeconds = _jitterSeconds,
-            Definition = _definition.Build(),
+            Definition = _definition.BuildScheduleDefinition(),
         };
     }
 
@@ -273,7 +296,14 @@ public class ScheduleBuilder : BaseBuilder<ScheduleBuilder>
     /// <returns>The stored schedule.</returns>
     public Task<ScheduleResponse> ApplyAsync(CancellationToken ct = default)
     {
-        return ApiClient.PutScheduleAsync(_name, Build(), ct);
+        return ApiClient.PutScheduleAsync(_name, Build(), RequireApiKey(), ct);
+    }
+
+    /// <summary>Disposes this builder and its internal definition builder.</summary>
+    public override void Dispose()
+    {
+        _definition.Dispose();
+        base.Dispose();
     }
 
     private void Validate()

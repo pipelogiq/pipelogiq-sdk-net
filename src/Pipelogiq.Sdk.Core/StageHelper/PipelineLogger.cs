@@ -1,46 +1,39 @@
 using Microsoft.Extensions.Logging;
+
 using PipelogiqSDK.Contracts;
-using PipelogiqSDK.Execution;
 
 namespace PipelogiqSDK.StageHelper;
 
-/// <summary>
-/// Collects stage logs to include in stage result payload.
-/// </summary>
+/// <summary>Thread-safe stage log collector.</summary>
 public class PipelineLogger
 {
-    /// <summary>
-    /// Gets collected log entries.
-    /// </summary>
-    public List<StageLogDto> Logs = new();
-    private readonly ReaderWriterLockSlim DictLock = new();
+    private readonly object _sync = new();
+    private readonly List<StageLogDto> _logs = new();
 
-    /// <summary>
-    /// Adds information log message.
-    /// </summary>
-    /// <param name="message">Log message.</param>
+    /// <summary>Returns a snapshot. Use Info, Warning, Error or AddRange to add entries.</summary>
+    public List<StageLogDto> Logs
+    {
+        get { lock (_sync) return _logs.ToList(); }
+    }
+
+    /// <summary>Appends log entries returned explicitly by a handler.</summary>
+    public void AddRange(IEnumerable<StageLogDto> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var snapshot = entries.Where(entry => entry is not null).ToList();
+        lock (_sync) _logs.AddRange(snapshot);
+    }
+
+    /// <summary>Adds an information entry.</summary>
     public void Info(string message) => Log(message, LogLevel.Information);
-
-    /// <summary>
-    /// Adds warning log message.
-    /// </summary>
-    /// <param name="message">Log message.</param>
+    /// <summary>Adds a warning entry.</summary>
     public void Warning(string message) => Log(message, LogLevel.Warning);
-
-    /// <summary>
-    /// Adds error log message.
-    /// </summary>
-    /// <param name="message">Log message.</param>
+    /// <summary>Adds an error entry.</summary>
     public void Error(string message) => Log(message, LogLevel.Error);
-    
 
     private void Log(string message, LogLevel level)
     {
-        Logs.Add(new StageLogDto
-        {
-            Created = DateTime.UtcNow,
-            Message = message,
-            LogLevel = level.ToString(),
-        });
+        var entry = new StageLogDto { Created = DateTime.UtcNow, Message = message, LogLevel = level.ToString() };
+        lock (_sync) _logs.Add(entry);
     }
 }

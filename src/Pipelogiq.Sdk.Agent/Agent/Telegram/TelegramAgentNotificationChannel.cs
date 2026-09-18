@@ -1,4 +1,5 @@
 using System.Globalization;
+
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Agent.Services;
 
@@ -43,9 +44,9 @@ internal sealed class TelegramAgentNotificationChannel(
     private static string BuildMessage(AgentNotification notification)
     {
         if (string.Equals(notification.Type, "confirmation_required", StringComparison.OrdinalIgnoreCase) &&
-            notification.ConfirmationStageId.HasValue)
+            notification.ConfirmationStageId.HasValue && notification.PipelineId.HasValue)
         {
-            return $"{notification.Message}\n\nApprove: /approve {notification.ConfirmationStageId.Value}\nReject: /reject {notification.ConfirmationStageId.Value} <reason>";
+            return $"{notification.Message}\n\nApprove: /approve {notification.PipelineId.Value}:{notification.ConfirmationStageId.Value}\nReject: /reject {notification.PipelineId.Value}:{notification.ConfirmationStageId.Value} <reason>";
         }
 
         return notification.Message;

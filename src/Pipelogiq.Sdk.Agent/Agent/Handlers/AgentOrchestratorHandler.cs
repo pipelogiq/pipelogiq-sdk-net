@@ -5,6 +5,7 @@ using PipelogiqSDK.Agent.Services;
 using PipelogiqSDK.Api;
 using PipelogiqSDK.Contracts;
 using PipelogiqSDK.StageHelper;
+
 using System.Net;
 
 namespace PipelogiqSDK.Agent.Handlers;
@@ -17,7 +18,8 @@ public class AgentOrchestratorHandler(
     ILlmPlanner llmPlanner,
     IAgentToolRegistry toolRegistry,
     AgentOptions agentOptions,
-    PipelogiqApiClient apiClient) : IStageHandler<AgentOrchestratorInput>
+    PipelogiqApiClient apiClient,
+    IAgentLifecycleObserver? lifecycleObserver = null) : IStageHandler<AgentOrchestratorInput>
 {
     private const int RateLimitRetryIntervalSeconds = 120;
     private const int RateLimitMaxRetries = 30;
@@ -25,6 +27,7 @@ public class AgentOrchestratorHandler(
     /// <inheritdoc />
     public async Task<IStageResult> ExecuteAsync(AgentOrchestratorInput input, IStageContext? context = null)
     {
+        _ = apiClient; // Retained constructor parameter for source compatibility; stage append is transactional.
         var pipelineId = context?.PipelineId
             ?? throw new InvalidOperationException("PipelineId is required for agent orchestration.");
 
@@ -72,11 +75,14 @@ public class AgentOrchestratorHandler(
 
         // Plan-and-execute mode: LLM plans all tool calls upfront
         var tools = toolRegistry.GetAll();
+        var ct = (context as IStageExecutionContext)?.CancellationToken ?? default;
+        if (await AgentBudgetGuard.IsExceededAsync(context, agentOptions, lifecycleObserver, ct))
+            return StageResult.TerminalError("Run budget reached.", "BUDGET_EXCEEDED", [BuildResponderStage()]);
         AgentPlan plan;
         try
         {
             using var _ = AgentLlmRuntime.PushRunOverrides(input.RunOverrides);
-            plan = await llmPlanner.PlanAsync(input.Message, tools, agentOptions.SystemPrompt);
+            plan = await llmPlanner.PlanAsync(input.Message, tools, agentOptions.SystemPrompt, ct);
         }
         catch (HttpRequestException ex) when (AgentLlmHttpErrorClassifier.IsRateLimit(ex))
         {
@@ -114,7 +120,7 @@ public class AgentOrchestratorHandler(
         context.LogInfo(
             $"Planner produced tool plan [total={plan.ToolCalls.Count}, readOnly={readOnlyCalls.Count}, mutating={mutatingCalls.Count}]");
 
-        var plannedStages = await AppendStagesAsync(pipelineId, readOnlyCalls, mutatingCalls, context, ct: default);
+        var plannedStages = await AppendStagesAsync(pipelineId, plan.ToolCalls, context, ct);
 
         var plannedOutput = AgentUsageContextHelper.BuildStageOutput(
             $"Agent plan built: {plan.ToolCalls.Count} tool call(s) appended as stages.",
@@ -130,6 +136,7 @@ public class AgentOrchestratorHandler(
         return def?.IsEffectivelyMutating ?? false;
     }
 
+    /// <summary>Builds stages from an already partitioned legacy plan. Prefer the ordered-plan overload.</summary>
     protected virtual Task<List<StageInfo>> AppendStagesAsync(
         int pipelineId,
         List<AgentToolCall> readOnlyCalls,
@@ -137,35 +144,38 @@ public class AgentOrchestratorHandler(
         IStageContext context,
         CancellationToken ct)
     {
-        var stages = new List<StageInfo>();
-
-        // Read-only tool stages
-        foreach (var call in readOnlyCalls)
-            stages.Add(BuildToolStage(call));
-
-        // Confirmation stage before mutations (if policy requires it)
-        if (mutatingCalls.Count > 0 && agentOptions.RequireConfirmationForMutations)
-        {
-            stages.Add(BuildConfirmationStage(mutatingCalls));
-        }
-
-        // Mutating tool stages
-        foreach (var call in mutatingCalls)
-            stages.Add(BuildToolStage(call));
-
-        // Always add responder last
-        stages.Add(BuildResponderStage());
-
-        return Task.FromResult(stages);
+        return AppendStagesAsync(pipelineId, readOnlyCalls.Concat(mutatingCalls).ToList(), context, ct);
     }
 
+    /// <summary>Builds sequential follow-up stages from the supplied plan.</summary>
     protected virtual Task<List<StageInfo>> AppendStagesAsync(
         int pipelineId,
         List<AgentToolCall> allCalls,
         IStageContext context,
         CancellationToken ct)
     {
-        return AppendStagesAsync(pipelineId, allCalls, new List<AgentToolCall>(), context, ct);
+        var stages = new List<StageInfo>();
+        var pending = new List<AgentToolCall>();
+        void FlushMutations()
+        {
+            if (pending.Count == 0) return;
+            if (agentOptions.RequireConfirmationForMutations)
+                stages.Add(BuildConfirmationStage(new List<AgentToolCall>(pending)));
+            stages.AddRange(pending.Select(BuildToolStage));
+            pending.Clear();
+        }
+        foreach (var call in allCalls)
+        {
+            if (IsToolMutating(call.Tool)) pending.Add(call);
+            else
+            {
+                FlushMutations();
+                stages.Add(BuildToolStage(call));
+            }
+        }
+        FlushMutations();
+        stages.Add(BuildResponderStage());
+        return Task.FromResult(stages);
     }
 
     private static StageInfo BuildToolStage(AgentToolCall call)

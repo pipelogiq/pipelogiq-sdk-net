@@ -8,7 +8,7 @@ executes a handler and never touches stage state. A scheduled run is
 indistinguishable from one you create with `PipelineBuilder`, so your existing
 handlers, retry policies, leases, and traces work unchanged.
 
-Requires Pipelogiq server `v0.5.0-preview.1` or later.
+Requires Pipelogiq server `v0.5.0` for SDK `0.5.0`.
 
 ## Registering a schedule
 
@@ -20,7 +20,7 @@ await ScheduleBuilder
     .WithOverlapPolicy(OverlapPolicy.Skip)
     .Catchup(CatchupPolicy.None)
     .Jitter(TimeSpan.FromSeconds(15))
-    .AddKeyword("owner", "tiqet")
+    .AddLabel("owner", "tiqet")
     .ApplyAsync(ct);
 ```
 

@@ -1,38 +1,106 @@
 name: CI
-
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact commit to verify for a release
+        required: false
+        type: string
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
-
 permissions:
   contents: read
-
 jobs:
-  build:
-    name: Build & Test
+  security:
+    name: Repository and secret checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject credentials, binaries and generated source
+        run: python3 scripts/check-repository.py
+      - name: Security guard regressions
+        run: python3 -m unittest discover -s scripts -p 'test_repository_guards.py' -v
+      - name: Scan source and Git history for secrets
+        run: |
+          python3 scripts/check-secrets.py
+          python3 scripts/check-secrets.py --history
+  build:
+    name: Verify (${{ matrix.configuration }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sdk
+          POSTGRES_PASSWORD: sdk-test-only
+          POSTGRES_DB: sdk
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U sdk -d sdk"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      rabbitmq:
+        image: rabbitmq:3.13-management
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PIPELOGIQ_TEST_REDIS: 127.0.0.1:6379
+      PIPELOGIQ_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=sdk;Username=sdk;Password=sdk-test-only
+      PIPELOGIQ_TEST_RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672/
+      PIPELOGIQ_SDK_CONTRACT_FIXTURE: ${{ github.workspace }}/artifacts/sdk-contracts.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 8.0.x
-
+      - name: Verify release metadata and package guards
+        run: |
+          python3 scripts/check-release.py
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - name: Restore
         run: dotnet restore PipelogiqSdk.sln
-
-      - name: Build
-        run: dotnet build PipelogiqSdk.sln -c Release --no-restore
-
-      - name: Test
-        run: dotnet test PipelogiqSdk.sln -c Release --no-build --verbosity normal
-
-      - name: Pack
-        run: dotnet pack PipelogiqSdk.sln -c Release --no-build -o artifacts/ci
-
-      - uses: actions/upload-artifact@v4
+      - name: Build libraries and all six examples
+        run: dotnet build PipelogiqSdk.sln -c ${{ matrix.configuration }} --no-restore
+      - name: Repeat unit, transport and store integration tests
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          for run in 1 2 3; do
+            dotnet test PipelogiqSdk.sln -c ${{ matrix.configuration }} --no-build --logger trx --results-directory "artifacts/tests-${run}"
+            python3 scripts/check-trx.py "artifacts/tests-${run}" --allow-skipped Pipelogiq.Sdk.Integration.Tests
+          done
+      - name: Pack and verify an independent consumer
+        if: matrix.configuration == 'Release'
+        run: bash scripts/verify-packages.sh
+      - name: Dependency vulnerability audit
+        if: matrix.configuration == 'Release'
+        shell: bash
+        run: |
+          dotnet list PipelogiqSdk.sln package --vulnerable --include-transitive --format json > artifacts/vulnerabilities.json
+          python3 scripts/check-vulnerabilities.py artifacts/vulnerabilities.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
-          name: nupkg
-          path: artifacts/ci/*.nupkg
+          name: verification-${{ matrix.configuration }}
+          path: artifacts/

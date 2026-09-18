@@ -104,7 +104,7 @@ public class AgentOptions
     public AgentProviderCatalog Providers { get; set; } = new();
 
     /// <summary>
-    /// Token budget and cost controls. Enables prompt caching and optional per-session limits.
+    /// Token budget and cost controls. Enables prompt caching and optional soft per-run limits.
     /// </summary>
     public AgentTokenBudget TokenBudget { get; set; } = new();
 
@@ -188,6 +188,10 @@ public class AgentCriticOptions
     /// Maximum number of critic rejections permitted per single think decision.
     /// </summary>
     public int MaxRejectionsPerStep { get; set; } = 2;
+
+    /// <summary>Whether a failed/malformed review or exhausted rejection limit may approve a proposal.
+    /// Defaults to true for compatibility. Set false to stop the run without executing the proposal.</summary>
+    public bool FailOpen { get; set; } = true;
 }
 
 /// <summary>
@@ -284,20 +288,28 @@ public class AgentTokenBudget
 {
     /// <summary>
     /// Enable Anthropic prompt caching (cache_control breakpoints on system prompt and tools).
-    /// Cached tokens cost ~10% of normal input tokens. Default: true.
+    /// Caching costs and support depend on provider and model. Default: true.
     /// </summary>
     public bool EnablePromptCaching { get; set; } = true;
 
     /// <summary>
-    /// Maximum total input tokens (including cache reads) allowed per agent session.
+    /// Legacy alias for the soft input-token limit for this pipeline run, using the provider-reported InputTokens field.
     /// When exceeded the agent returns an error instead of making another LLM call.
     /// Null means unlimited.
     /// </summary>
-    public int? MaxInputTokensPerSession { get; set; }
+    [Obsolete("This is a soft per-run limit. Use MaxInputTokensPerRun.")]
+    public int? MaxInputTokensPerSession { get => MaxInputTokensPerRun; set => MaxInputTokensPerRun = value; }
+
+    /// <summary>Soft input-token limit for one pipeline run. Checked before each model call; a single call can exceed it.</summary>
+    public int? MaxInputTokensPerRun { get; set; }
 
     /// <summary>
-    /// Maximum estimated cost in USD allowed per agent session.
+    /// Legacy alias for the estimated soft USD limit for this pipeline run.
     /// Null means unlimited.
     /// </summary>
-    public decimal? MaxCostUsdPerSession { get; set; }
+    [Obsolete("This is an estimated soft per-run limit. Use MaxCostUsdPerRun.")]
+    public decimal? MaxCostUsdPerSession { get => MaxCostUsdPerRun; set => MaxCostUsdPerRun = value; }
+
+    /// <summary>Soft estimated USD limit for one pipeline run, based on reported usage and model pricing estimates.</summary>
+    public decimal? MaxCostUsdPerRun { get; set; }
 }

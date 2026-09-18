@@ -1,5 +1,7 @@
 using System.Text.Json;
+
 using Npgsql;
+
 using PipelogiqSDK.Agent.Models;
 using PipelogiqSDK.Agent.Services;
 
@@ -25,15 +27,21 @@ namespace PipelogiqSDK.Postgres;
 public sealed class PostgresAgentSessionStore : IAgentSessionStore
 {
     private readonly string _connectionString;
+    private readonly string? _keyPrefix;
     private readonly TimeSpan _ttl;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     /// <param name="connectionString">Npgsql connection string.</param>
-    /// <param name="sessionTtl">How long a session survives without activity. Default: 2 hours.</param>
-    public PostgresAgentSessionStore(string connectionString, TimeSpan? sessionTtl = null)
+    /// <param name="sessionTtl">How long a session survives after its last save (loads do not refresh TTL). Default: 2 hours.</param>
+    /// <param name="keyPrefix">Optional application/tenant namespace. Use consistently on all workers; changing it selects different stored data.</param>
+    public PostgresAgentSessionStore(string connectionString, TimeSpan? sessionTtl = null, string? keyPrefix = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        if (keyPrefix is not null) ArgumentException.ThrowIfNullOrWhiteSpace(keyPrefix);
         _connectionString = connectionString;
+        _keyPrefix = keyPrefix;
         _ttl = sessionTtl ?? TimeSpan.FromHours(2);
+        if (_ttl <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(sessionTtl));
     }
 
     /// <summary>
@@ -66,7 +74,7 @@ public sealed class PostgresAgentSessionStore : IAgentSessionStore
             SELECT history FROM pipelogiq_sessions
             WHERE session_id = @sid AND expires_at > now()
             """;
-        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("sid", BuildKey(sessionId));
 
         var raw = await cmd.ExecuteScalarAsync(ct);
         if (raw is null or DBNull) return null;
@@ -90,7 +98,7 @@ public sealed class PostgresAgentSessionStore : IAgentSessionStore
                     saved_at   = now(),
                     expires_at = EXCLUDED.expires_at
             """;
-        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("sid", BuildKey(sessionId));
         cmd.Parameters.AddWithValue("history", json);
         cmd.Parameters.AddWithValue("expires", expiresAt);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -102,14 +110,37 @@ public sealed class PostgresAgentSessionStore : IAgentSessionStore
         await using var conn = await OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM pipelogiq_sessions WHERE session_id = @sid";
-        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("sid", BuildKey(sessionId));
         await cmd.ExecuteNonQueryAsync(ct);
     }
+
+    /// <summary>Deletes expired rows in this store's namespace. Run periodically; loads do not delete them.</summary>
+    public async Task<int> DeleteExpiredAsync(CancellationToken ct = default)
+    {
+        await using var conn = await OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = _keyPrefix is null
+            ? "DELETE FROM pipelogiq_sessions WHERE expires_at <= now()"
+            : "DELETE FROM pipelogiq_sessions WHERE expires_at <= now() AND starts_with(session_id, @prefix)";
+        if (_keyPrefix is not null) cmd.Parameters.AddWithValue("prefix", BuildKey(string.Empty));
+        return await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private string BuildKey(string value) => _keyPrefix is null ? value : $"{_keyPrefix.Length}:{_keyPrefix}:{value}";
+    private string ReadKey(string value) => _keyPrefix is null ? value : value[($"{_keyPrefix.Length}:{_keyPrefix}:").Length..];
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken ct)
     {
         var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct);
-        return conn;
+        try
+        {
+            await conn.OpenAsync(ct);
+            return conn;
+        }
+        catch
+        {
+            await conn.DisposeAsync();
+            throw;
+        }
     }
 }
