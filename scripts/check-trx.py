@@ -23,8 +23,13 @@ for file in args.directory.rglob("*.trx"):
     counters = root.find(".//t:Counters", ns)
     if counters is None or int(counters.get("total", "0")) == 0:
         raise SystemExit(f"Missing test counters in {file}")
-    count, passed, skipped = (int(counters.get(key, "0")) for key in ("total", "passed", "notExecuted"))
-    if passed + skipped != count or (skipped and suite not in args.allow_skipped):
+    count, passed = (int(counters.get(key, "0")) for key in ("total", "passed"))
+    outcomes = [item.get("outcome") for item in root.findall(".//t:UnitTestResult", ns)]
+    # VSTest/xUnit can leave Counters.notExecuted at zero for explicitly skipped tests.
+    # Count the recorded outcomes, and still reject missing results or any failed outcome.
+    skipped = outcomes.count("NotExecuted")
+    if (len(outcomes) != count or outcomes.count("Passed") != passed
+            or passed + skipped != count or (skipped and suite not in args.allow_skipped)):
         raise SystemExit(f"Incomplete/failed suite {suite}: {counters.attrib}")
     total += passed
 if observed != expected:
