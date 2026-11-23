@@ -68,19 +68,19 @@ public sealed class ApiHardeningTests
     {
         var options = Options();
         options.ApiTimeout = TimeSpan.FromMilliseconds(30);
-        using var http = new HttpClient(new DelayHandler(TimeSpan.FromMilliseconds(150))) { Timeout = Timeout.InfiniteTimeSpan };
+        using var http = new HttpClient(new LongPollBudgetHandler()) { Timeout = Timeout.InfiniteTimeSpan };
         using var client = new PipelogiqApiClient(http, options);
-        Assert.Null(await client.PullJobAsync("app_1_Handler_StageNext", 1, "session"));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetScheduleAsync("daily"));
+        Assert.Null(await client.PullJobAsync("app_1_Handler_StageNext", 20, "session").WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetScheduleAsync("daily").WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
     public async Task CallerCancellationStillCancelsALongPoll()
     {
-        using var http = new HttpClient(new DelayHandler(TimeSpan.FromSeconds(10))) { Timeout = Timeout.InfiniteTimeSpan };
+        using var http = new HttpClient(new DelayHandler(Timeout.InfiniteTimeSpan)) { Timeout = Timeout.InfiniteTimeSpan };
         using var client = new PipelogiqApiClient(http, Options());
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PullJobAsync("app_1_Handler_StageNext", 20, "session", cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PullJobAsync("app_1_Handler_StageNext", 20, "session", cancellation.Token).WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -234,6 +234,19 @@ public sealed class ApiHardeningTests
         protected override void Dispose(bool disposing) { Disposed = true; base.Dispose(disposing); }
     }
     private sealed record Request(string Method, string Path, JsonElement Body, string ApiKey, string? Authorization);
+    private sealed class LongPollBudgetHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            // Only pulls complete normally. Other requests must end through cancellation,
+            // rather than racing two timers on a busy CI thread pool.
+            var delay = request.RequestUri!.AbsolutePath.EndsWith("/jobs/pull", StringComparison.Ordinal)
+                ? TimeSpan.FromMilliseconds(150) : Timeout.InfiniteTimeSpan;
+            await Task.Delay(delay, ct);
+            return new(HttpStatusCode.NoContent);
+        }
+    }
+
     private sealed class DelayHandler(TimeSpan delay) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
