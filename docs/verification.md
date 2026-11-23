@@ -27,7 +27,7 @@ From that project, run `python3 scripts/lab.py pack`, `up`, `run --scenario all`
 ```sh
 python3 scripts/check-repository.py
 python3 scripts/check-secrets.py
-python3 scripts/check-release.py --tag v0.5.0
+python3 scripts/check-release.py --tag v0.5.1
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 dotnet build PipelogiqSdk.sln -c Release
 dotnet test PipelogiqSdk.sln -c Release

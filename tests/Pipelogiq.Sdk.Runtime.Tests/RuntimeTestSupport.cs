@@ -107,3 +107,18 @@ internal sealed class GatedHandler : IStageHandler
     internal readonly TaskCompletionSource<IStageResult> Finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task<IStageResult> ExecuteAsync(IStageContext? context = null) { Started.TrySetResult(context); return Finish.Task; }
 }
+
+internal sealed class ConcurrentHandler : IStageHandler
+{
+    internal readonly SemaphoreSlim Completions = new(0);
+    internal readonly ConcurrentQueue<IStageContext> Contexts = new();
+    internal int Calls;
+
+    public async Task<IStageResult> ExecuteAsync(IStageContext? context = null)
+    {
+        Contexts.Enqueue(context!);
+        Interlocked.Increment(ref Calls);
+        await Completions.WaitAsync(context!.GetCancellationToken());
+        return StageResult.Success("completed");
+    }
+}

@@ -20,6 +20,12 @@ The handler, `RegisterHandler`, `StageResult`, `IStageContext`, retries, leases,
 timeouts, and trace propagation are identical. A handler moves between the two
 runners unchanged.
 
+Both runners support `PipelogiqRunnerOptions.MaxConcurrency` (default: 4), shared
+across all handler queues. Several jobs for the same handler can run in one worker
+process. Use type registration with transient/scoped handlers for an independent
+DI scope per execution, or make shared instances safe for concurrent calls. Set
+the limit to 1 when sequential execution is required. See [worker concurrency](../../README.md#worker-concurrency).
+
 ## Running it
 
 Start the stack in the server repository, then:

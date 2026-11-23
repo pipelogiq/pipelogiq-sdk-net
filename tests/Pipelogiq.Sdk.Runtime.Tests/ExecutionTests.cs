@@ -14,6 +14,38 @@ namespace Pipelogiq.Sdk.Runtime.Tests;
 
 public sealed class ExecutionTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(65536)]
+    public void InvalidConcurrency_IsRejected(int value)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PipelogiqSDK.Configuration.PipelogiqRunnerOptions { MaxConcurrency = value });
+    }
+
+    [Fact]
+    public async Task ConcurrentHandlerTypes_HaveIndependentScopesUntilEachExecutionCompletes()
+    {
+        var instances = new System.Collections.Concurrent.ConcurrentBag<Dependency>();
+        var completions = new SemaphoreSlim(0);
+        var services = new ServiceCollection()
+            .AddScoped(_ => { var d = new Dependency(); instances.Add(d); return d; })
+            .AddTransient(provider => new AsyncScopedHandler(provider.GetRequiredService<Dependency>(), completions));
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var executor = new StageExecutor(provider);
+        var tasks = Enumerable.Range(0, 4).Select(_ => executor.ExecuteStageHandlerAsync(new() { HandlerType = typeof(AsyncScopedHandler) })).ToArray();
+        try
+        {
+            Assert.Equal(4, instances.Count);
+            Assert.All(instances, dependency => Assert.False(dependency.Disposed));
+            completions.Release();
+            await Task.WhenAny(tasks).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Single(instances, dependency => dependency.Disposed);
+        }
+        finally { completions.Release(4); await Task.WhenAll(tasks); completions.Dispose(); }
+        Assert.All(instances, dependency => Assert.True(dependency.Disposed));
+    }
+
     [Fact]
     public async Task AddItem_WritesCurrentContext_WithoutPipelineId_AndDoesNotLeakToAnotherExecution()
     {
@@ -158,4 +190,14 @@ public sealed class ExecutionTests
     private sealed class Dependency : IAsyncDisposable { public bool Disposed; public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; } }
     private sealed class ScopedHandler(Dependency dependency) : IStageHandler
     { public Task<IStageResult> ExecuteAsync(IStageContext? ctx = null) { Assert.False(dependency.Disposed); return Task.FromResult<IStageResult>(StageResult.Success("ok")); } }
+    private sealed class AsyncScopedHandler(Dependency dependency, SemaphoreSlim completions) : IStageHandler
+    {
+        public async Task<IStageResult> ExecuteAsync(IStageContext? ctx = null)
+        {
+            Assert.False(dependency.Disposed);
+            await completions.WaitAsync();
+            Assert.False(dependency.Disposed);
+            return StageResult.Success("ok");
+        }
+    }
 }

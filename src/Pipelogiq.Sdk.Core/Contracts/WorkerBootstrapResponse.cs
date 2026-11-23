@@ -98,10 +98,10 @@ public class WorkerMessageBrokerConfig
     public string? ConnectionString { get; set; }
 
     /// <summary>
-    /// Gets or sets consumer prefetch count.
+    /// Gets or sets consumer prefetch count. Non-positive or omitted values use the worker concurrency limit.
     /// </summary>
     [JsonProperty("prefetch")]
-    public int Prefetch { get; set; } = 1;
+    public int Prefetch { get; set; }
 
     /// <summary>
     /// Gets or sets whether DLQ mode is enabled.

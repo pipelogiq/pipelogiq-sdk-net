@@ -25,7 +25,7 @@ The solution contains three test projects, seven libraries and six examples. Bro
 
 ```bash
 python3 scripts/check-repository.py
-python3 scripts/check-release.py --tag v0.5.0
+python3 scripts/check-release.py --tag v0.5.1
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 bash scripts/verify-packages.sh
 ```

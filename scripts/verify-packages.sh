@@ -34,7 +34,7 @@ using PipelogiqSDK.Builders;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Http.Api;
 using PipelogiqSDK.Http.Runner;
-var options = new PipelogiqRunnerOptions { ApiKey = "package-compilation-only", ApiUrl = "http://127.0.0.1:1" };
+var options = new PipelogiqRunnerOptions { ApiKey = "package-compilation-only", ApiUrl = "http://127.0.0.1:1", MaxConcurrency = 3 };
 var pipeline = PipelineBuilder.Create("packaged", options).AddLabel("priority", "critical").AddContextItem("tenant", 42).WithAction("step", "Handler").Build();
 if (pipeline.Labels?.Count != 1 || pipeline.Stages?.Count != 1) throw new Exception("Invalid packaged builder result");
 using var provider = new ServiceCollection().AddLogging().AddPipelogiqHttpWorker(options).BuildServiceProvider();

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-23
+
+### Changed
+
+- Add `PipelogiqRunnerOptions.MaxConcurrency` for bounded execution across all handler queues in AMQP and HTTP workers. The default is 4, matching Java; use 1 for sequential execution and ensure shared handler instances are safe for concurrent calls.
+- Enable AMQP concurrent consumer dispatch with serialized individual acknowledgements and prefetch capped by the server and local limits. Allow HTTP pulls to continue while earlier jobs run, preserving bounded intake, leases and graceful drain.
+
+### Fixed
+
+- Cancel active HTTP deliveries when a fatal pull failure ends their session, preventing shutdown from waiting indefinitely on an uncooperative handler.
+
+### Upgrade notes
+
+The default worker concurrency is now 4. Use transient/scoped handler type registration or ensure shared instances and their dependencies support concurrent calls. Set `MaxConcurrency = 1` for sequential execution. AMQP still respects a lower positive server prefetch. Server `0.5.0` and its existing migrations remain the required baseline; no new server migration is introduced.
+
 ## [0.5.0] - 2026-09-18
 
 ### Changed

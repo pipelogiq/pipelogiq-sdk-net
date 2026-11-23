@@ -138,7 +138,8 @@ public class HttpPipelineRunner
                     var queues = ResolveStageQueues(handlers);
                     using var sessionCts = new CancellationTokenSource();
                     using var intakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, sessionCts.Token);
-                    var pumps = queues.Select(queue => RunQueuePumpAsync(queue, intakeCts.Token, sessionCts)).ToList();
+                    var capacity = new SemaphoreSlim(_runnerOptions.MaxConcurrency, _runnerOptions.MaxConcurrency);
+                    var pumps = queues.Select(queue => RunQueuePumpAsync(queue, capacity, intakeCts.Token, sessionCts)).ToList();
                     var heartbeat = RunHeartbeatLoopAsync(sessionCts.Token);
                     var stop = Task.Delay(Timeout.InfiniteTimeSpan, intakeCts.Token);
                     try
@@ -223,7 +224,22 @@ public class HttpPipelineRunner
             .ToList();
     }
 
-    private async Task RunQueuePumpAsync(string queue, CancellationToken stoppingToken, CancellationTokenSource sessionCts)
+    private async Task RunQueuePumpAsync(string queue, SemaphoreSlim capacity,
+        CancellationToken stoppingToken, CancellationTokenSource sessionCts)
+    {
+        var pending = new List<Task>();
+        try { await RunQueueIntakeAsync(queue, capacity, pending, stoppingToken, sessionCts); }
+        catch
+        {
+            // A fatal pull failure must interrupt active deliveries before waiting for them.
+            sessionCts.Cancel();
+            throw;
+        }
+        finally { await Task.WhenAll(pending); }
+    }
+
+    private async Task RunQueueIntakeAsync(string queue, SemaphoreSlim capacity, List<Task> pending,
+        CancellationToken stoppingToken, CancellationTokenSource sessionCts)
     {
         _logger.LogInformation("Polling {Queue}.", queue);
         var errorDelay = ThrottleBackoff;
@@ -276,8 +292,32 @@ public class HttpPipelineRunner
                 await AckSilently(job.Token, requeue: true);
                 return;
             }
-            await ProcessJobAsync(job, sessionCts.Token, sessionCts);
+            // Pull before reserving capacity so an empty queue cannot monopolize execution slots.
+            // Each queue can hold at most one extra delivery while waiting for a slot.
+            try { await capacity.WaitAsync(stoppingToken); }
+            catch (OperationCanceledException)
+            {
+                await AckSilently(job.Token, requeue: true);
+                return;
+            }
+            if (stoppingToken.IsCancellationRequested)
+            {
+                capacity.Release();
+                await AckSilently(job.Token, requeue: true);
+                return;
+            }
+            pending.RemoveAll(task => task.IsCompleted);
+            var processing = ProcessConcurrentJobAsync(job, capacity, sessionCts);
+            WorkerRuntime.Observe(processing);
+            pending.Add(processing);
         }
+    }
+
+    private async Task ProcessConcurrentJobAsync(PullJobResponse job, SemaphoreSlim capacity,
+        CancellationTokenSource sessionCts)
+    {
+        try { await ProcessJobAsync(job, sessionCts.Token, sessionCts); }
+        finally { capacity.Release(); }
     }
 
     private async Task ProcessJobAsync(PullJobResponse job, CancellationToken stoppingToken,

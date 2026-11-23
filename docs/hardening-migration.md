@@ -1,5 +1,7 @@
 # Migrating to .NET SDK 0.5.0
 
+For the subsequent `0.5.1` worker concurrency update, also follow the [0.5.1 upgrade notes](releases/RELEASE_NOTES_v0.5.1.md#upgrade). The server and migration requirements below remain unchanged.
+
 The server and both SDKs use the coordinated release version `0.5.0`. Deploy Pipelogiq server `0.5.0` and its database migrations to use the complete SDK contract. The [English audit summary](audits/README.md) links to the unchanged historical reports in Russian.
 
 ## Upgrade order

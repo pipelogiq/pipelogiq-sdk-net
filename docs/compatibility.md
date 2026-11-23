@@ -1,6 +1,6 @@
 # Compatibility
 
-SDK `0.5.0` includes the audit hardening changes and requires the matching server changes and migrations before upgrading workers. See [migration](hardening-migration.md). Historical version pairs below describe earlier baselines.
+SDK `0.5.1` adds bounded worker concurrency on top of the `0.5.0` hardening baseline. It requires server `0.5.0` and its migrations; no additional server migration is introduced. Review the [0.5.1 concurrency upgrade notes](releases/RELEASE_NOTES_v0.5.1.md#upgrade) before updating workers. See [migration](hardening-migration.md). Historical version pairs below describe earlier baselines.
 
 ## Target framework
 
@@ -8,7 +8,7 @@ SDK `0.5.0` includes the audit hardening changes and requires the matching serve
 
 ## Breaking change policy (v0.x)
 
-`0.5.0` is a release without a prerelease suffix. The SDK remains on the `0.x` version line; that version number alone does not make a package a preview.
+`0.5.1` is a release without a prerelease suffix. The SDK remains on the `0.x` version line; that version number alone does not make a package a preview.
 
 - Minor versions may include breaking API or behavior changes.
 - Patch versions are intended for backwards-compatible fixes.
@@ -18,7 +18,7 @@ Pin an exact package version and review the documented migration when upgrading.
 
 ## Packages
 
-All seven SDK packages use version `0.5.0`. The core and HTTP worker packages keep a broker client off the dependency graph of a consumer that references only those packages.
+All seven SDK packages use version `0.5.1`. The core and HTTP worker packages keep a broker client off the dependency graph of a consumer that references only those packages.
 
 | Package | What it is | Transport dependency |
 |---|---|---|
@@ -45,12 +45,12 @@ executor with no runtime at all.
 
 ## Supported Pipelogiq server versions
 
-SDK `0.5.0` requires Pipelogiq server `v0.5.0` and its database migrations, as described in the [migration guide](hardening-migration.md). The server and both SDKs use the coordinated release version `0.5.0`.
+SDK `0.5.1` requires Pipelogiq server `v0.5.0` and its database migrations, as described in the [migration guide](hardening-migration.md). The .NET patch version does not require matching Java SDK or server patch versions.
 
 The earlier SDK `0.5.0-preview.1` development work referenced an unpublished
 server draft named `0.6.0-preview.1`. That draft was consolidated into server
 `v0.5.0`; it is not a separately available or supported server release. Use the
-coordinated `0.5.0` pair above.
+SDK `0.5.1` / server `0.5.0` pair above.
 
 `0.4.0-preview.1` pairs with Pipelogiq server `v0.4.0-preview.1`.
 
@@ -100,4 +100,4 @@ An older SDK keeps working against the newer server, but its stages do not parti
 lease acquisition or result fencing and cannot opt into idempotent creation, error-code
 retry filtering or sensitive context.
 
-Validate SDK upgrades against the matching server build and migrations before production rollout. This release aligns the server and SDK versions at `0.5.0`; dated preview release notes remain historical records.
+Validate SDK upgrades against the matching server build and migrations before production rollout. This release pairs .NET SDK `0.5.1` with server `0.5.0`; dated release notes remain historical records.

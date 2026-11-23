@@ -12,6 +12,129 @@ namespace Pipelogiq.Sdk.Runtime.Tests;
 
 public sealed class HttpRuntimeTests
 {
+    [Fact]
+    public async Task FatalPullFailure_CancelsConcurrentDeliveryBeforeEndingSession()
+    {
+        using var f = new HttpFixture();
+        var handler = new GatedHandler(); f.Runner.RegisterHandler("test", handler);
+        var delivered = 0;
+        f.Gateway.Pull = async (_, ct) =>
+        {
+            if (Interlocked.Increment(ref delivered) == 1)
+                return FakeGateway.Json(new PullJobResponse { Token = "delivery", Payload = HttpFixture.Stage() });
+            await handler.Started.Task.WaitAsync(ct);
+            return FakeGateway.Json(new { }, HttpStatusCode.Forbidden);
+        };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        try
+        {
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => f.Runner.StartAsync(stop.Token));
+            Assert.Equal("WorkerConfigurationException", error.GetType().Name);
+            Assert.True((await handler.Started.Task)!.GetCancellationToken().IsCancellationRequested);
+            Assert.Empty(f.Gateway.Reports);
+            Assert.True(FakeGateway.Value(Assert.Single(f.Gateway.Acks), "requeue")!.Value<bool>());
+        }
+        finally { handler.Finish.TrySetResult(StageResult.Success("late")); }
+    }
+
+    [Fact]
+    public async Task ConcurrentDrainDeadline_CancelsAllExecutions_AndReturnsWaitingDelivery()
+    {
+        using var f = new HttpFixture(); f.Options.MaxConcurrency = 3;
+        var handler = new ConcurrentHandler(); f.Runner.RegisterHandler("test", handler);
+        var delivered = 0;
+        f.Gateway.Pull = (_, _) =>
+        {
+            var id = Interlocked.Increment(ref delivered);
+            var stage = HttpFixture.Stage(); stage.StageId = id; stage.ExecutionId = "exec-" + id;
+            return Task.FromResult(FakeGateway.Json(new PullJobResponse { Token = "delivery-" + id, Payload = stage }));
+        };
+        using var stop = new CancellationTokenSource(); var running = f.Runner.StartAsync(stop.Token);
+        try
+        {
+            await AmqpRuntimeTests.WaitUntil(() => Volatile.Read(ref handler.Calls) == 3, TimeSpan.FromSeconds(3));
+            stop.Cancel(); await running.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(3, handler.Calls);
+            Assert.All(handler.Contexts, context => Assert.True(context.GetCancellationToken().IsCancellationRequested));
+            Assert.Empty(f.Gateway.Reports);
+            Assert.Equal(delivered, f.Gateway.Acks.Count);
+            Assert.All(f.Gateway.Acks, ack => Assert.True(FakeGateway.Value(ack, "requeue")!.Value<bool>()));
+        }
+        finally { stop.Cancel(); await running.WaitAsync(TimeSpan.FromSeconds(4)); }
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(3, 1)]
+    [InlineData(3, 2)]
+    public async Task ConcurrentDeliveries_RespectWorkerLimit_AndDrainAcrossQueues(int limit, int queues)
+    {
+        using var f = new HttpFixture();
+        f.Options.MaxConcurrency = limit;
+        f.Options.DrainGracePeriod = TimeSpan.FromSeconds(3);
+        var handler = new ConcurrentHandler();
+        for (var i = 0; i < queues; i++) f.Runner.RegisterHandler("test" + i, handler);
+        var deliveries = 0;
+        f.Gateway.Pull = async (request, ct) =>
+        {
+            var body = JObject.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var queue = FakeGateway.Value(body, "queue")!.Value<string>()!;
+            var id = Interlocked.Increment(ref deliveries);
+            var stage = HttpFixture.Stage();
+            stage.StageId = id; stage.ExecutionId = "exec-" + id;
+            stage.StageHandlerName = queue.Split('_')[1];
+            return FakeGateway.Json(new PullJobResponse { Token = "delivery-" + id, Payload = stage });
+        };
+        using var stop = new CancellationTokenSource();
+        var running = f.Runner.StartAsync(stop.Token);
+        try
+        {
+            await AmqpRuntimeTests.WaitUntil(() => Volatile.Read(ref handler.Calls) == limit, TimeSpan.FromSeconds(3));
+            await Task.Delay(100);
+            Assert.Equal(limit, handler.Calls);
+            Assert.Equal(limit, f.Gateway.Acquisitions);
+            Assert.InRange(deliveries, limit, limit + queues);
+            handler.Completions.Release();
+            await AmqpRuntimeTests.WaitUntil(() => Volatile.Read(ref handler.Calls) == limit + 1, TimeSpan.FromSeconds(3));
+            stop.Cancel();
+            Assert.False(running.IsCompleted);
+            handler.Completions.Release(limit);
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(limit + 1, handler.Calls);
+            Assert.Equal(limit + 1, f.Gateway.ReportCount);
+            Assert.Equal(limit + 1, handler.Contexts.Distinct().Count());
+            Assert.Equal(limit + 1, handler.Contexts.Select(c => c.StageId).Distinct().Count());
+            Assert.Equal(deliveries, f.Gateway.Acks.Count);
+            Assert.Equal(deliveries - limit - 1, f.Gateway.Acks.Count(a => FakeGateway.Value(a, "requeue")!.Value<bool>()));
+        }
+        finally
+        {
+            stop.Cancel(); handler.Completions.Release(limit + 1);
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task EmptyQueue_DoesNotReserveExecutionCapacity()
+    {
+        using var f = new HttpFixture(); f.Options.MaxConcurrency = 1;
+        var handler = new GatedHandler();
+        f.Runner.RegisterHandler("empty", TestHandler.Success());
+        f.Runner.RegisterHandler("test", handler);
+        var sent = 0;
+        f.Gateway.Pull = async (request, ct) =>
+        {
+            var body = JObject.Parse(await request.Content!.ReadAsStringAsync(ct));
+            if (FakeGateway.Value(body, "queue")!.Value<string>()!.Contains("_test_") && Interlocked.Increment(ref sent) == 1)
+                return FakeGateway.Json(new PullJobResponse { Token = "delivery", Payload = HttpFixture.Stage() });
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return FakeGateway.Json(new { });
+        };
+        using var stop = new CancellationTokenSource(); var running = f.Runner.StartAsync(stop.Token);
+        try { await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
+        finally { stop.Cancel(); handler.Finish.TrySetResult(StageResult.Success("ok")); await running.WaitAsync(TimeSpan.FromSeconds(4)); }
+    }
+
     [Theory]
     [InlineData(400)]
     [InlineData(403)]

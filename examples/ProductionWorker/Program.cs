@@ -43,6 +43,7 @@ var host = Host.CreateDefaultBuilder(args)
             ApiKey = Env("PIPELOGIQ_API_KEY"),
             ApiUrl = Env("PIPELOGIQ_API_URL", "http://localhost:8081"),
             WorkerName = Env("WORKER_NAME", "production-worker"),
+            MaxConcurrency = 4,
         });
 
         // ── 2. AI agent ─────────────────────────────────────────────────────

@@ -62,6 +62,7 @@ public class PipelineRunner
     private long _jobsProcessed;
     private long _jobsFailed;
     private int _running;
+    private SemaphoreSlim _executionSlots = null!;
     private CancellationToken _shutdownToken;
     private readonly ConcurrentQueue<(IModel Channel, string Queue)> _cancelledConsumers = new();
 
@@ -139,6 +140,7 @@ public class PipelineRunner
     {
         if (Interlocked.Exchange(ref _running, 1) != 0)
             throw new InvalidOperationException("The worker is already running.");
+        _executionSlots = new SemaphoreSlim(_runnerOptions.MaxConcurrency, _runnerOptions.MaxConcurrency);
         try { await RunAsync(stoppingToken); }
         finally { Volatile.Write(ref _running, 0); }
     }
@@ -501,6 +503,7 @@ public class PipelineRunner
         {
             Uri = new Uri(_bootstrap.MessageBroker.ConnectionString!),
             DispatchConsumersAsync = true,
+            ConsumerDispatchConcurrency = _runnerOptions.MaxConcurrency,
             AutomaticRecoveryEnabled = true,
             TopologyRecoveryEnabled = true,
             NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
@@ -519,7 +522,7 @@ public class PipelineRunner
 
         ResetStageNextQueueCoverage();
 
-        var prefetch = (ushort)Math.Clamp(_bootstrap.MessageBroker.Prefetch <= 0 ? 1 : _bootstrap.MessageBroker.Prefetch, 1, ushort.MaxValue);
+        var prefetch = ResolvePrefetch();
 
         foreach (var queue in _stageNextQueues)
         {
@@ -1051,7 +1054,19 @@ public class PipelineRunner
         consumerChannel.BasicQos(0, prefetch, false);
 
         var consumer = new AsyncEventingBasicConsumer(consumerChannel);
-        consumer.Received += (_, ea) => HandleMessageAsync(consumerChannel, ea, stoppingToken);
+        var capacity = _executionSlots;
+        consumer.Received += async (_, ea) =>
+        {
+            using var intake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _shutdownToken);
+            try { await capacity.WaitAsync(intake.Token); }
+            catch (OperationCanceledException)
+            {
+                SafeNack(consumerChannel, ea.DeliveryTag, requeue: true);
+                return;
+            }
+            try { await HandleMessageAsync(consumerChannel, ea, stoppingToken); }
+            finally { capacity.Release(); }
+        };
         consumer.ConsumerCancelled += (_, _) =>
         {
             _cancelledConsumers.Enqueue((consumerChannel, queueName));
@@ -1084,7 +1099,7 @@ public class PipelineRunner
         if (missingQueues.Length == 0)
             return;
 
-        var prefetch = (ushort)Math.Clamp(_bootstrap?.MessageBroker.Prefetch <= 0 ? 1 : _bootstrap?.MessageBroker.Prefetch ?? 1, 1, ushort.MaxValue);
+        var prefetch = ResolvePrefetch();
         foreach (var queue in missingQueues)
         {
             if (stoppingToken.IsCancellationRequested || _connection is null || !_connection.IsOpen)
@@ -1108,6 +1123,14 @@ public class PipelineRunner
             foreach (var queue in _stageNextQueues)
                 _missingStageNextQueues.Add(queue);
         }
+    }
+
+    private ushort ResolvePrefetch()
+    {
+        var serverPrefetch = _bootstrap?.MessageBroker.Prefetch ?? 0;
+        return (ushort)(serverPrefetch > 0
+            ? Math.Min(serverPrefetch, _runnerOptions.MaxConcurrency)
+            : _runnerOptions.MaxConcurrency);
     }
 
     private void MarkStageNextQueueSubscribed(string queueName)
@@ -1634,8 +1657,11 @@ public class PipelineRunner
         {
             try
             {
-                if (channel.IsOpen)
-                    channel.BasicCancel(consumerTag);
+                lock (channel)
+                {
+                    if (channel.IsOpen)
+                        channel.BasicCancel(consumerTag);
+                }
             }
             catch
             {
@@ -1693,8 +1719,11 @@ public class PipelineRunner
     {
         try
         {
-            if (channel.IsOpen)
-                channel.BasicAck(deliveryTag, multiple: false);
+            lock (channel)
+            {
+                if (channel.IsOpen)
+                    channel.BasicAck(deliveryTag, multiple: false);
+            }
         }
         catch
         {
@@ -1705,8 +1734,11 @@ public class PipelineRunner
     {
         try
         {
-            if (channel.IsOpen)
-                channel.BasicNack(deliveryTag, multiple: false, requeue: requeue);
+            lock (channel)
+            {
+                if (channel.IsOpen)
+                    channel.BasicNack(deliveryTag, multiple: false, requeue: requeue);
+            }
         }
         catch
         {

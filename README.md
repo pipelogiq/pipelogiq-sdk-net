@@ -1,16 +1,16 @@
 # Pipelogiq .NET SDK
 
-![Release: v0.5.0](https://img.shields.io/badge/release-v0.5.0-blue)
+![Release: v0.5.1](https://img.shields.io/badge/release-v0.5.1-blue)
 
 Pipelogiq .NET SDK provides the .NET worker runtime and API client helpers for Pipelogiq pipelines.
-This release targets **v0.5.0** and requires Pipelogiq server `v0.5.0` with its database migrations. See [compatibility](docs/compatibility.md) and [migration instructions](docs/hardening-migration.md).
+This release targets **v0.5.1** and requires Pipelogiq server `v0.5.0` with its database migrations. See [compatibility](docs/compatibility.md) and [migration instructions](docs/hardening-migration.md).
 
 ## Installation
 
-Install the release from a NuGet feed containing the `0.5.0` packages. A local feed supports the same installation without publishing to NuGet.org.
+Install the release from a NuGet feed containing the `0.5.1` packages. A local feed supports the same installation without publishing to NuGet.org.
 
 ```bash
-dotnet add package PipelogiqSDK --version 0.5.0
+dotnet add package PipelogiqSDK --version 0.5.1
 ```
 
 ## Quickstart
@@ -31,7 +31,8 @@ var host = Host.CreateDefaultBuilder(args)
         {
             ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
             ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
-            WorkerName = "minimal-worker"
+            WorkerName = "minimal-worker",
+            MaxConcurrency = 4
         });
 
         services.AddTransient<HelloStageHandler>();
@@ -39,9 +40,7 @@ var host = Host.CreateDefaultBuilder(args)
     .Build();
 
 var runner = host.Services.GetRequiredService<PipelineRunner>();
-var helloStageHandler = host.Services.GetRequiredService<HelloStageHandler>();
-
-runner.RegisterHandler("HelloStageHandler", helloStageHandler);
+runner.RegisterHandler<HelloStageHandler>("HelloStageHandler");
 await runner.StartAsync(CancellationToken.None);
 
 internal sealed record HelloInput(string Name);
@@ -69,6 +68,34 @@ await PipelineBuilder.Create("sample-pipeline", options)
     .WithAction("receipt", "ReceiptHandler")
     .SendAsync();
 ```
+
+## Worker concurrency
+
+`PipelogiqRunnerOptions.MaxConcurrency` limits concurrent deliveries across all
+handlers in a worker, for both AMQP and HTTP. The default is **4**, matching the
+Java SDK. One process can execute several independent jobs with the same handler
+name; additional replicas are not required for this. Set `MaxConcurrency = 1`
+for sequential execution. Configure the option before starting the worker.
+
+This changes the previous per-queue sequential behavior. Prefer type registration
+(`RegisterHandler<MyHandler>("MyHandler")`) with a transient or scoped DI lifetime:
+each execution gets its own scope. Registered instances and DI singletons are
+shared and must support concurrent calls, including their dependencies. Jobs may
+finish out of delivery order; pipeline dependencies are still controlled by the
+server. Concurrency does not run the same leased execution multiple times.
+
+AMQP enables concurrent consumer dispatch, serializes channel acknowledgements,
+and caps each consumer's prefetch at the smaller of `MaxConcurrency` and a positive
+server prefetch. For four simultaneous jobs from one handler queue, the server
+prefetch must also be at least four. An absent/non-positive prefetch uses the local
+limit. HTTP keeps one long poll per queue and dispatches jobs through the shared
+limit; it can hold one additional delivery per queue while waiting for capacity.
+
+Both transports stop intake before draining active deliveries for
+`DrainGracePeriod`. Handlers should honor their cancellation token: a handler that
+ignores timeout or cancellation can continue running after its delivery has ended,
+although the SDK suppresses its late result. The limit bounds active deliveries,
+not abandoned user code that ignores cancellation.
 
 ## Reliable workflows
 
@@ -135,7 +162,7 @@ See `docs/tracing-opentelemetry.md` for examples.
 ## AI Agent
 
 ```bash
-dotnet add package PipelogiqSDK.Agent --version 0.5.0
+dotnet add package PipelogiqSDK.Agent --version 0.5.1
 ```
 
 The `PipelogiqSDK.Agent` package includes optional AI agent handlers that can orchestrate tool calls as pipeline stages.
@@ -145,14 +172,14 @@ See `docs/ai-agent.md` for setup, routing, confirmation flow, and security notes
 ## Compatibility
 
 - Target framework: `net8.0`
-- Current release: `0.5.0`, without a prerelease suffix. The [v0.x compatibility policy](docs/compatibility.md#breaking-change-policy-v0x) applies.
+- Current release: `0.5.1`, without a prerelease suffix. The [v0.x compatibility policy](docs/compatibility.md#breaking-change-policy-v0x) applies.
 
 Details: [server and SDK compatibility](docs/compatibility.md).
 
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
-- [0.5.0 release notes](docs/releases/RELEASE_NOTES_v0.5.0.md)
+- [0.5.1 release notes](docs/releases/RELEASE_NOTES_v0.5.1.md)
 - [Schedules](docs/schedules.md)
 - [HTTP worker example](examples/HttpWorker/README.md)
 - [Tracing and OpenTelemetry](docs/tracing-opentelemetry.md)

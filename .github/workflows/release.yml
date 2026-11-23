@@ -2,14 +2,14 @@ name: Release NuGet
 
 on:
   push:
-    tags: ['v0.5.0']
+    tags: ['v0.5.1']
   workflow_dispatch:
     inputs:
       tag:
         description: Release tag already present on main
         type: choice
-        options: ['v0.5.0']
-        default: 'v0.5.0'
+        options: ['v0.5.1']
+        default: 'v0.5.1'
         required: true
       publish:
         description: Publish verified packages after protected-environment approval

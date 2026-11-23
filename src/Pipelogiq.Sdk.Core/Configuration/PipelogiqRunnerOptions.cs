@@ -5,6 +5,24 @@ namespace PipelogiqSDK.Configuration;
 /// </summary>
 public class PipelogiqRunnerOptions
 {
+    private int _maxConcurrency = 4;
+
+    /// <summary>
+    /// Maximum number of deliveries processed concurrently by one worker, shared across all handlers.
+    /// Default: 4. Set to 1 for sequential execution. AMQP also respects the server's prefetch limit.
+    /// Configure before starting the worker. Shared handler instances must support concurrent calls.
+    /// </summary>
+    public int MaxConcurrency
+    {
+        get => _maxConcurrency;
+        set
+        {
+            if (value is < 1 or > ushort.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(value), "MaxConcurrency must be between 1 and 65535.");
+            _maxConcurrency = value;
+        }
+    }
+
     /// <summary>
     /// Gets or sets API key used for authenticated API calls.
     /// </summary>

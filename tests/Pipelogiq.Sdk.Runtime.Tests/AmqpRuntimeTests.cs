@@ -28,6 +28,79 @@ public sealed class RabbitFactAttribute : FactAttribute
 public sealed class AmqpRuntimeTests
 {
     [RabbitFact]
+    public Task SameHandler_ExecutesConcurrentlyWithinOneWorker() => VerifyConcurrency(3, 1, 10);
+
+    [RabbitFact]
+    public Task MultipleQueues_ShareWorkerConcurrencyLimit() => VerifyConcurrency(3, 2, 10);
+
+    [RabbitFact]
+    public Task SequentialMode_ExecutesOneDeliveryAtATime() => VerifyConcurrency(1, 1, 10);
+
+    [RabbitFact]
+    public Task ServerPrefetch_CanFurtherLimitConcurrency() => VerifyConcurrency(3, 1, 1);
+
+    [RabbitFact]
+    public Task UnspecifiedPrefetch_UsesWorkerConcurrency() => VerifyConcurrency(3, 1, 0);
+
+    [RabbitFact]
+    public async Task ConcurrentDrainDeadline_RequeuesEveryCancelledDelivery()
+    {
+        await using var f = new BrokerFixture(dlq: true);
+        f.Options.MaxConcurrency = 3;
+        var handler = new ConcurrentHandler(); f.Runner.RegisterHandler("test", handler);
+        f.Start(); await f.WaitReady();
+        for (var i = 1; i <= 6; i++) f.PublishStage(i);
+        await WaitUntil(() => Volatile.Read(ref handler.Calls) == 3, TimeSpan.FromSeconds(4));
+        f.Stop.Cancel(); await f.Running!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, handler.Calls);
+        Assert.All(handler.Contexts, context => Assert.True(context.GetCancellationToken().IsCancellationRequested));
+        Assert.Equal(6u, f.Control.MessageCount(f.Queue));
+        Assert.Null(f.Control.BasicGet(f.Result, true));
+        Assert.Null(f.Control.BasicGet(f.Queue + ".dlq", true));
+    }
+
+    private static async Task VerifyConcurrency(int limit, int queues, int prefetch)
+    {
+        await using var f = new BrokerFixture();
+        f.Options.MaxConcurrency = limit; f.Options.DrainGracePeriod = TimeSpan.FromSeconds(3);
+        f.Gateway.Bootstrap.MessageBroker.Prefetch = prefetch;
+        var handler = new ConcurrentHandler(); f.Runner.RegisterHandler("test", handler);
+        if (queues > 1) f.Runner.RegisterHandler("other", handler);
+        f.Start(); await f.WaitReady();
+        for (var i = 1; i <= 12; i++)
+        {
+            var stage = f.Stage(i);
+            if (queues > 1 && i % 2 == 0) stage.StageHandlerName = "other";
+            var queue = f.Queue.Replace("_test_", "_" + stage.StageHandlerName + "_");
+            f.Publish(queue, System.Text.Json.JsonSerializer.Serialize(stage), "stage-" + i);
+        }
+        var expected = prefetch > 0 ? Math.Min(limit, prefetch * queues) : limit;
+        try
+        {
+            await WaitUntil(() => Volatile.Read(ref handler.Calls) == expected, TimeSpan.FromSeconds(5));
+            await Task.Delay(150);
+            Assert.Equal(expected, handler.Calls); Assert.Equal(expected, f.Gateway.Acquisitions);
+            handler.Completions.Release();
+            await WaitUntil(() => Volatile.Read(ref handler.Calls) == expected + 1, TimeSpan.FromSeconds(5));
+            f.Stop.Cancel(); handler.Completions.Release(expected);
+            await f.Running!.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Equal(expected + 1, handler.Calls);
+            var results = new List<int>();
+            for (var i = 0; i <= expected; i++)
+            {
+                var result = JObject.Parse(Encoding.UTF8.GetString((await f.Get(f.Result, true))!.Body.ToArray()));
+                Assert.True(result["isSuccess"]!.Value<bool>());
+                results.Add(result["stageId"]!.Value<int>());
+            }
+            Assert.Equal(expected + 1, results.Distinct().Count());
+            Assert.Null(f.Control.BasicGet(f.Result, true));
+            Assert.Equal(12 - expected - 1, (int)f.Control.MessageCount(f.Queue) +
+                (queues > 1 ? (int)f.Control.MessageCount(f.Queue.Replace("_test_", "_other_")) : 0));
+        }
+        finally { f.Stop.Cancel(); handler.Completions.Release(12); }
+    }
+
+    [RabbitFact]
     public async Task Ensure_DeclaresServerCompatibleMainAndRetryQueues()
     {
         await using var f = new BrokerFixture(dlq: true, ttl: 2); f.ConnectDirect();
@@ -223,7 +296,7 @@ public sealed class AmqpRuntimeTests
         {
             Stop.Cancel();
             if (Running is not null) await Running.WaitAsync(TimeSpan.FromSeconds(15)); else Private.Invoke(Runner, "DisposeMessaging");
-            foreach (var queue in new[] { Queue, Result, Status, Queue + ".dlq", Result + ".dlq", Status + ".dlq" })
+            foreach (var queue in new[] { Queue, Queue.Replace("_test_", "_other_"), Result, Status, Queue + ".dlq", Result + ".dlq", Status + ".dlq" })
             { using var channel = _connection.CreateModel(); try { channel.QueueDelete(queue, false, false); } catch { } }
             Control.Dispose(); _connection.Dispose(); _http.Dispose(); _provider.Dispose(); Stop.Dispose();
         }
