@@ -45,7 +45,7 @@ executor with no runtime at all.
 
 ## Supported Pipelogiq server versions
 
-SDK `0.5.1` requires Pipelogiq server `v0.5.0` and its database migrations, as described in the [migration guide](hardening-migration.md). The .NET patch version does not require matching Java SDK or server patch versions.
+Documented minimum server is Pipelogiq `v0.5.0` with its database migrations applied, as described in the [migration guide](hardening-migration.md). Tested combination is Community server `v0.5.2` with public NuGet.org `0.5.1` packages over HTTP and AMQP (server patches `v0.5.1` and `v0.5.2` document no external API or schema changes from `v0.5.0`). All seven `0.5.1` packages are published on [NuGet.org](https://www.nuget.org/packages?q=PipelogiqSDK); `0.5.0` was not published to NuGet.org. The .NET patch version does not require matching Java SDK or server patch versions.
 
 The earlier SDK `0.5.0-preview.1` development work referenced an unpublished
 server draft named `0.6.0-preview.1`. That draft was consolidated into server

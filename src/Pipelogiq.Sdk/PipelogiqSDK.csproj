@@ -3,8 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>PipelogiqSDK</PackageId>
     <Description>.NET AMQP worker runtime for Pipelogiq — define pipelines, run stage handlers, and report results with retries, leases, idempotency and W3C trace propagation. For a worker that cannot take a broker dependency, use PipelogiqSDK.Http instead.</Description>
-    <PackageTags>pipelogiq;workflow;orchestration;pipeline;worker;rabbitmq;opentelemetry</PackageTags>
-    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
+    <PackageTags>pipelogiq;workflow;orchestration;pipeline;worker;rabbitmq;amqp;opentelemetry</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,6 +20,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

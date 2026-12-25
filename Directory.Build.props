@@ -3,6 +3,7 @@
     <VersionPrefix>0.5.1</VersionPrefix>
     <Authors>Pipelogiq</Authors>
     <Company>Pipelogiq</Company>
+    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
     <RepositoryUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

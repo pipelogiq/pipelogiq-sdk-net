@@ -4,11 +4,25 @@ This guide covers the minimal setup to run a Pipelogiq worker with the .NET SDK.
 
 ## Installation
 
-Install the release from your configured NuGet feed containing version `0.5.1`:
+All seven `0.5.1` packages are published on [NuGet.org](https://www.nuget.org/packages?q=PipelogiqSDK).
+
+For a **new empty `.NET 8` console project** (`dotnet new console`) using the generic host (`Host.CreateApplicationBuilder` / `Host.CreateDefaultBuilder`), install both the SDK package and `Microsoft.Extensions.Hosting` (an application host dependency, not pulled in by the SDK):
 
 ```bash
+# HTTP worker (no RabbitMQ client dependency — recommended first run from the host):
+dotnet add package PipelogiqSDK.Http --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
+
+# AMQP (RabbitMQ) worker (requires reachable RabbitMQ — see note below):
 dotnet add package PipelogiqSDK --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
 ```
+
+If you are running the pre-configured checkout projects (`examples/HttpWorker` or `examples/MinimalWorker`) inside a clone of this repository, those `.csproj` files already include `Microsoft.Extensions.Hosting`.
+
+> **Server compatibility:** documented minimum is Pipelogiq server `v0.5.0` with migrations; tested combination is Community server `v0.5.2` with SDK `0.5.1`. Note that the server's pre-built `make compose-latest-up` registry stack keeps RabbitMQ private on the `pipelogiq` Docker network — host workers should start with `PipelogiqSDK.Http`, or run AMQP workers attached to the `pipelogiq` network (`PIPELOGIQ_API_URL=http://pipelogiq-app:8081`).
+
+For an offline or custom feed, pack the solution with `dotnet pack PipelogiqSdk.sln -c Release` and point `NuGet.Config` to that local directory.
 
 ## Basic pipeline example
 
@@ -50,6 +64,8 @@ public sealed class HelloStageHandler : IStageHandler<HelloInput>
 
 ## Run worker
 
+Requires `Microsoft.Extensions.Hosting` (`8.0.1`) in a new console project (already referenced in `examples/MinimalWorker`). For a broker-free HTTP worker from the host against `make compose-latest-up`, use `PipelogiqSDK.Http` (`AddPipelogiqHttpWorker` + `HttpPipelineRunner`) as in `examples/HttpWorker`:
+
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -57,28 +73,26 @@ using PipelogiqSDK.Api;
 using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Runner;
 
-var host = Host.CreateDefaultBuilder(args)
-    .ConfigureServices(services =>
-    {
-        services.AddPipelogiq(new PipelogiqRunnerOptions
-        {
-            ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
-            ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
-            WorkerName = "minimal-worker"
-        });
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddPipelogiq(new PipelogiqRunnerOptions
+{
+    ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
+    ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
+    WorkerName = "minimal-worker"
+});
+builder.Services.AddTransient<HelloStageHandler>();
 
-        services.AddTransient<HelloStageHandler>();
-    })
-    .Build();
-
+using var host = builder.Build();
 var runner = host.Services.GetRequiredService<PipelineRunner>();
-var helloStageHandler = host.Services.GetRequiredService<HelloStageHandler>();
+runner.RegisterHandler<HelloStageHandler>("HelloStageHandler");
 
-runner.RegisterHandler("HelloStageHandler", helloStageHandler);
-await runner.StartAsync(CancellationToken.None);
+await host.StartAsync();
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+await runner.StartAsync(lifetime.ApplicationStopping);
+await host.StopAsync();
 ```
 
-A runnable version of this setup is available in `examples/MinimalWorker`.
+A pre-configured runnable version of this AMQP setup is available in `examples/MinimalWorker` (and the HTTP equivalent in `examples/HttpWorker`).
 
 ## Reporting structured errors
 

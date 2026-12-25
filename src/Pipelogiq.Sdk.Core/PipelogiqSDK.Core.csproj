@@ -5,8 +5,7 @@
     <RootNamespace>PipelogiqSDK</RootNamespace>
     <PackageId>PipelogiqSDK.Core</PackageId>
     <Description>Transport-agnostic core of the Pipelogiq .NET SDK — contracts, builders, the API client, and stage execution. Reference this directly when you create pipelines but do not run a worker; the AMQP and HTTP worker packages both build on it.</Description>
-    <PackageTags>pipelogiq;workflow;orchestration;pipeline;opentelemetry</PackageTags>
-    <PackageProjectUrl>https://github.com/pipelogiq/pipelogiq-sdk-net</PackageProjectUrl>
+    <PackageTags>pipelogiq;workflow;orchestration;pipeline;client;opentelemetry</PackageTags>
   </PropertyGroup>
 
   <!-- No transport dependency lives here on purpose: a consumer that cannot take
@@ -20,6 +19,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>

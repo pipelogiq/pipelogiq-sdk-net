@@ -2,7 +2,8 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <PackageId>PipelogiqSDK.Redis</PackageId>
-    <Description>Redis-backed IAgentSessionStore and IAgentMemoryStore for PipelogiqSDK. Enables multi-instance deployments.</Description>
+    <Description>Redis-backed IAgentSessionStore and IAgentMemoryStore for PipelogiqSDK.Agent. Enables shared multi-instance AI agent deployments.</Description>
+    <PackageTags>pipelogiq;workflow;agent;redis;session-store</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,6 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../README.md" Link="README.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 </Project>
