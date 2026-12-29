@@ -75,6 +75,15 @@ class PackageReadmeTests(unittest.TestCase):
                 self.assertNotIn('Include="Microsoft.Extensions.Hosting"', text)
                 self.assertIn('Include="README.md" Pack="true" PackagePath="\\"', text)
 
+    def test_getting_started_uses_one_http_handler_end_to_end(self):
+        text = (ROOT / "docs/getting-started.md").read_text()
+        worker = code_blocks(text, "csharp")[0]
+        self.assertIn("AddPipelogiqHttpWorker(", worker)
+        self.assertIn("GetRequiredService<HttpPipelineRunner>()", worker)
+        self.assertIn('runner.RegisterHandler<GreetStageHandler>("GreetStageHandler")', worker)
+        self.assertIn('"stageHandlerName":"GreetStageHandler"', text)
+        self.assertIn('context.AddItem("lastGreeting"', worker)
+
     def test_root_readme_and_getting_started_document_hosting_and_private_amqp(self):
         for rel in ("README.md", "docs/getting-started.md"):
             text = (ROOT / rel).read_text()

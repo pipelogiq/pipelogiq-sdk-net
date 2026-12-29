@@ -2,7 +2,7 @@
 
 For the subsequent `0.5.1` worker concurrency update, also follow the [0.5.1 upgrade notes](releases/RELEASE_NOTES_v0.5.1.md#upgrade). The server and migration requirements below remain unchanged.
 
-The server and both SDKs use the coordinated release version `0.5.0`. Deploy Pipelogiq server `0.5.0` and its database migrations to use the complete SDK contract. The [English audit summary](audits/README.md) links to the unchanged historical reports in Russian.
+This migration describes the original coordinated `0.5.0` contract. For a new installation follow the [current getting started guide](getting-started.md). Deploy Pipelogiq server `0.5.0` and its database migrations to use the complete SDK contract. The [English audit summary](audits/README.md) links to the unchanged historical reports in Russian.
 
 ## Upgrade order
 
@@ -63,4 +63,4 @@ Omitted overlap/catchup settings preserve existing dashboard settings. `OverlapP
 
 Anthropic `input_tokens` already excludes cache-read and cache-write tokens. Cost accounting therefore does not subtract cache-read tokens a second time. The regression and historical package verification are described in the [audit summary](audits/README.md).
 
-Examples: [AI agent](ai-agent.md), [schedules](schedules.md). Repeatable checks: [verification](verification.md). The [2026-09-17 release verification](../../pipelogiq-sdk-lab/docs/run-2026-09-17-0.5.0.md) identifies the exact packages tested; older Lab/VesselOps reports concern their historical `0.5.0-lab.20260916.2` artifacts and must not be relabelled as new results.
+Examples: [AI agent](ai-agent.md), [schedules](schedules.md). Repeatable checks: [verification](verification.md). The 2026-09-17 release verification (local path `../../pipelogiq-sdk-lab/docs/run-2026-09-17-0.5.0.md`) identifies the exact packages tested; older Lab/VesselOps reports concern their historical `0.5.0-lab.20260916.2` artifacts and must not be relabelled as new results.

@@ -105,18 +105,21 @@ internal sealed class HelloStageHandler : IStageHandler<HelloInput>
 }
 ```
 
-For handlers without input (`IStageHandler`), `PipelineBuilder.WithAction(...)` can be called without an input payload:
+In a separate producer, submit input to the AMQP handler registered above. Use `GreetStageHandler` instead for the HTTP checkout example.
 
 ```csharp
+using PipelogiqSDK.Builders;
+using PipelogiqSDK.Configuration;
+
 var options = new PipelogiqRunnerOptions
 {
     ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
     ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081"
 };
 
-await PipelineBuilder.Create("sample-pipeline", options)
-    .WithAction("receipt", "ReceiptHandler")
-    .SendAsync();
+using var pipeline = PipelineBuilder.Create("sample-pipeline", options)
+    .WithAction("hello", "HelloStageHandler", new { Name = "world" });
+await pipeline.SendAsync();
 ```
 
 ### Recognize success
@@ -194,15 +197,14 @@ await runner.StartAsync(cts.Token);
 ```
 
 The runner pulls with a long poll, acquires and renews the stage lease, reports
-the result, and acks only after it was accepted. Requires server
-`v0.5.0` for this SDK release. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
+the result, and acks only after it was accepted. The minimum server is
+`v0.5.0` with migrations. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
 
 Prefer the AMQP runner when the dependency is acceptable: a pull is a poll.
 
 ## Schedules
 
-Register a recurring, interval, or one-shot trigger; every firing creates an
-ordinary pipeline that your existing handlers serve unchanged.
+Register a recurring, interval or one-shot trigger. Each created run produces an ordinary pipeline. Server `v0.5.2` skips automatic ticks with `NoWorker` if the application has no live worker.
 
 ```csharp
 await ScheduleBuilder

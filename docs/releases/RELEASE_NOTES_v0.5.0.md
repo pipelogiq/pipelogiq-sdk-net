@@ -40,6 +40,6 @@ Delivery remains at least once and cancellation remains cooperative. External op
 
 ## Verification
 
-The packages prepared on 2026-09-17 as `0.5.0` passed 256 tests in each of six runs (three Debug and three Release, zero skips), ten SDK Lab scenarios, and fifteen VesselOps business pipelines. VesselOps Core tests and API/worker Docker builds also passed; installed SDK DLLs were checked against the package hashes. See the [joint 0.5.0 verification report](../../../pipelogiq-sdk-lab/docs/run-2026-09-17-0.5.0.md) and [package manifest](../../artifacts/packages/0.5.0/manifest.json).
+The packages prepared on 2026-09-17 as `0.5.0` passed 256 tests in each of six runs (three Debug and three Release, zero skips), ten SDK Lab scenarios, and fifteen VesselOps business pipelines. VesselOps Core tests and API/worker Docker builds also passed; installed SDK DLLs were checked against the package hashes. See the joint 0.5.0 verification report (local path `../../../pipelogiq-sdk-lab/docs/run-2026-09-17-0.5.0.md`) and package manifest (local path `../../artifacts/packages/0.5.0/manifest.json`).
 
 The [verification guide](../verification.md) describes repeatable source and package checks. Historical reports for `0.5.0-lab.20260916.2` refer to those exact artifacts. Release metadata and package verification were refreshed on 2026-09-18. No external package publication was performed during this release preparation.

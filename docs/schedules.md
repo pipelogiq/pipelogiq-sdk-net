@@ -1,14 +1,15 @@
 # Schedules
 
-A schedule is a **stored pipeline definition plus a trigger**. Every firing
-creates an ordinary pipeline.
+A schedule is a **stored pipeline definition plus a trigger**. Each run with outcome `Created` produces an ordinary pipeline.
 
 The scheduler on the server creates pipelines and nothing else — it never
 executes a handler and never touches stage state. A scheduled run is
 indistinguishable from one you create with `PipelineBuilder`, so your existing
 handlers, retry policies, leases, and traces work unchanged.
 
-Requires Pipelogiq server `v0.5.0` for SDK `0.5.1`.
+The minimum server for SDK `0.5.1` is `v0.5.0` with migrations.
+
+On server `v0.5.2` an automatic tick is recorded as `Skipped` with reason `NoWorker` if the application has no live worker. This check runs before overlap handling and considers application-level liveness. Verify that workers also register the required handlers.
 
 ## Registering a schedule
 
@@ -45,25 +46,17 @@ wall-clock seconds and never consults the time zone.
 ## Policies
 
 ```csharp
-.WithOverlapPolicy(OverlapPolicy.Skip)     // Skip | Queue | Replace
+.WithOverlapPolicy(OverlapPolicy.Skip)     // Skip | Queue | Replace | Allow
 .Catchup(CatchupPolicy.None)               // None | One | All
 .Catchup(CatchupPolicy.All, max: 24)
 .Jitter(TimeSpan.FromSeconds(15))
 ```
 
-**Overlap** decides what a tick does while a previous run is still unfinished.
-`Skip` records the tick and creates nothing. `Replace` cancels the in-flight
-pipeline first. `Queue` creates the pipeline with its first stage depending on
-the in-flight one — note that the dependency is on that *pipeline*, not on the
-schedule, so several queued runs wait for the same one and then start together
-rather than forming a chain. Use `Skip` if you need strict serialisation.
+**Overlap** controls automatic ticks while another run is unfinished. `Skip` records a skipped tick. `Replace` requests cancellation before creating a new run. `Allow` permits overlap. Server v0.5.2 accepts `Queue` but cannot guarantee cross-run ordering. It stores a numeric predecessor ID where the dispatcher matches stage names within a pipeline.
 
-**Catch-up** decides what happens to ticks missed while the scheduler was down.
-Missed ticks are always recorded in the run history, never silently dropped.
+**Catch-up** selects missed ticks after an outage. `None` and `One` select the latest enumerated tick. `One` labels it `Catchup` when earlier ticks were skipped. `All` selects the most recent `max` ticks and processes them in time order. Enumeration stops at 1,000 ticks from the cursor. The scheduler replans from now after truncation.
 
-**Jitter** adds a random offset to the next firing, which spreads schedules that
-share an expression. Cron schedules snap back onto the expression afterwards, so
-jitter never accumulates into drift.
+**Jitter** shifts the stored next firing time and can change `ScheduledFor`. Use zero for predictable time boundaries.
 
 ## Placeholders
 
@@ -130,7 +123,7 @@ Each `ScheduleRunResponse` carries `ScheduledFor`, `FiredAt`, `LagSeconds`,
 | `Outcome` | Meaning |
 |---|---|
 | `Created` | The tick produced a pipeline. `PipelineId` is set. |
-| `Skipped` | Deliberately not run. `SkipReason` says why: `Overlap`, `Catchup`, or `Paused`. |
+| `Skipped` | Deliberately not run. `SkipReason` says why: `Overlap`, `Catchup`, `Paused` or `NoWorker`. |
 | `Failed` | The pipeline could not be created. `Error` carries the cause; the schedule keeps ticking. |
 
 ## Limits
