@@ -31,12 +31,12 @@ the limit to 1 when sequential execution is required. See [worker concurrency](.
 Start the stack in the server repository, then:
 
 ```bash
-export PIPELOGIQ_API_KEY=<your application api key>
+export PIPELOGIQ_API_KEY="<your-application-api-key>"
 export PIPELOGIQ_API_URL=http://localhost:8081
 dotnet run --project examples/HttpWorker
 ```
 
-Create a pipeline for the handler:
+Leave the worker running. In a second terminal, set both variables for the same application and create a pipeline for the handler.
 
 ```bash
 curl -sS -X POST "$PIPELOGIQ_API_URL/pipelines/idempotent" \
@@ -46,8 +46,7 @@ curl -sS -X POST "$PIPELOGIQ_API_URL/pipelines/idempotent" \
                   "input":"{\"Name\":\"world\"}"}]}'
 ```
 
-The worker picks it up within a few hundred milliseconds and the pipeline
-completes.
+Open the returned pipeline ID in the dashboard. The completed stage returns `Hello world` and sets `lastGreeting`. To run it again, change the idempotency key.
 
 ## What the runner does for you
 
@@ -74,6 +73,4 @@ because exception text can carry payloads or credentials.
 
 ## Trade-off
 
-Prefer the AMQP runner when the dependency is acceptable. A pull is a poll: this
-worker sees a new job within a few hundred milliseconds, while an AMQP consumer
-is pushed the delivery immediately.
+HTTP workers pull jobs over the external API. AMQP workers receive deliveries directly from RabbitMQ and need network access to the broker. Latency depends on the workload and deployment.

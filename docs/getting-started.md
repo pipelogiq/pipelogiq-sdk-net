@@ -4,43 +4,54 @@ This guide covers the minimal setup to run a Pipelogiq worker with the .NET SDK.
 
 ## Installation
 
-Install the release from your configured NuGet feed containing version `0.5.1`:
+All seven `0.5.1` packages are published on [NuGet.org](https://www.nuget.org/packages?q=PipelogiqSDK).
+
+## Run a worker and submit a pipeline
+
+Use a .NET 8 SDK and a running server. The documented minimum is server `v0.5.0` with migrations. The tested combination is Community `v0.5.2` and SDK `0.5.1`. The HTTP worker connects to the external API on port `8081` and needs no direct RabbitMQ connection.
+
+For the checkout version, follow [examples/HttpWorker](../examples/HttpWorker/README.md). For a clean console project, run these commands in a new directory.
 
 ```bash
-dotnet add package PipelogiqSDK --version 0.5.1
+dotnet new console --framework net8.0 --name HelloWorker
+cd HelloWorker
+dotnet add package PipelogiqSDK.Http --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
 ```
 
-## Basic pipeline example
+Replace `Program.cs` with this worker. Hosting supplies the application lifetime and dependency injection. The handler name must match the name sent by the producer.
 
 ```csharp
-using PipelogiqSDK.Builders;
-using PipelogiqSDK.Configuration;
-
-var options = new PipelogiqRunnerOptions
-{
-    ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
-    ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081"
-};
-
-await PipelineBuilder.Create("sample-pipeline", options)
-    .WithAction("hello", "HelloStageHandler", new { Name = "world" })
-    .WithAction("receipt", "ReceiptHandler")
-    .SendAsync();
-```
-
-`WithAction(...)` accepts an optional `input` argument. Omit it for handlers that do not require input payloads (`IStageHandler`).
-
-## Register a stage handler
-
-```csharp
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using PipelogiqSDK.Abstractions;
+using PipelogiqSDK.Configuration;
+using PipelogiqSDK.Http.Api;
+using PipelogiqSDK.Http.Runner;
 using PipelogiqSDK.StageHelper;
 
-public sealed record HelloInput(string Name);
-
-public sealed class HelloStageHandler : IStageHandler<HelloInput>
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddPipelogiqHttpWorker(new PipelogiqRunnerOptions
 {
-    public Task<IStageResult> ExecuteAsync(HelloInput input, IStageContext? context = null)
+    ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY")
+        ?? throw new InvalidOperationException("Set PIPELOGIQ_API_KEY"),
+    ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
+    WorkerName = "hello-worker"
+});
+builder.Services.AddTransient<GreetStageHandler>();
+using var host = builder.Build();
+var runner = host.Services.GetRequiredService<HttpPipelineRunner>();
+runner.RegisterHandler<GreetStageHandler>("GreetStageHandler");
+await host.StartAsync();
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+await runner.StartAsync(lifetime.ApplicationStopping);
+await host.StopAsync();
+
+internal sealed record GreetInput(string Name);
+
+internal sealed class GreetStageHandler : IStageHandler<GreetInput>
+{
+    public Task<IStageResult> ExecuteAsync(GreetInput input, IStageContext? context = null)
     {
         context.AddItem("lastGreeting", $"Hello {input.Name}");
         return Task.FromResult<IStageResult>(StageResult.Success($"Hello {input.Name}"));
@@ -48,62 +59,50 @@ public sealed class HelloStageHandler : IStageHandler<HelloInput>
 }
 ```
 
-## Run worker
+Set `PIPELOGIQ_API_KEY` to a key from the same application in both terminals. Set `PIPELOGIQ_API_URL` in both if you use a remote server. In the first terminal run `dotnet run` and leave the worker running. In the second terminal submit the stage.
 
-```csharp
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using PipelogiqSDK.Api;
-using PipelogiqSDK.Configuration;
-using PipelogiqSDK.Runner;
-
-var host = Host.CreateDefaultBuilder(args)
-    .ConfigureServices(services =>
-    {
-        services.AddPipelogiq(new PipelogiqRunnerOptions
-        {
-            ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
-            ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
-            WorkerName = "minimal-worker"
-        });
-
-        services.AddTransient<HelloStageHandler>();
-    })
-    .Build();
-
-var runner = host.Services.GetRequiredService<PipelineRunner>();
-var helloStageHandler = host.Services.GetRequiredService<HelloStageHandler>();
-
-runner.RegisterHandler("HelloStageHandler", helloStageHandler);
-await runner.StartAsync(CancellationToken.None);
+```bash
+curl -fsS "${PIPELOGIQ_API_URL:-http://localhost:8081}/pipelines/idempotent" \
+  -H "X-API-Key: ${PIPELOGIQ_API_KEY:?Set an application key}" \
+  -H 'Content-Type: application/json' \
+  -d '{"idempotencyKey":"hello-worker-1","name":"hello",
+       "stages":[{"stageName":"greet","stageHandlerName":"GreetStageHandler",
+                  "input":"{\"Name\":\"world\"}"}]}'
 ```
 
-A runnable version of this setup is available in `examples/MinimalWorker`.
+Open the returned pipeline in the dashboard. Expect `Completed`, a stage result of `Hello world` and a `lastGreeting` context item. A repeated submission with the same key and payload returns the existing pipeline. Use a fresh key for a new run.
+
+For a producer in C#, reference `PipelogiqSDK.Core` and pass the same application settings to `PipelineBuilder.Create("hello", options).WithAction("greet", "GreetStageHandler", new { Name = "world" }).SendAsync()`. Await the returned task.
+
+## Other installation options
+
+- For AMQP, use `PipelogiqSDK` with `AddPipelogiq` and `PipelineRunner` as in [examples/MinimalWorker](../examples/MinimalWorker/README.md). The server's `make compose-latest-up` keeps RabbitMQ private. Attach the worker to the Docker network and set `PIPELOGIQ_API_URL=http://pipelogiq-app:8081`.
+- For a local feed, run `dotnet pack PipelogiqSdk.sln -c Release -o ./artifacts/local-feed` in the SDK checkout and configure that directory as a package source. Keep a source for third-party dependencies too.
 
 ## Reporting structured errors
 
-When a stage fails, return a result with an `ErrorCode` so that server-side retry policies can decide whether to retry based on the specific failure kind:
+Use an error code so retry policies can distinguish rate limits, timeouts and upstream failures. This helper takes an HTTP client and request from your handler. Pass `context.GetCancellationToken()` to preserve cancellation when the stage stops. Use an idempotent request for any effect that can repeat.
 
 ```csharp
-public Task<IStageResult> ExecuteAsync(MyInput input, IStageContext? context = null)
+internal static class UpstreamCall
 {
-    try
+    public static async Task<IStageResult> SendAsync(
+        HttpClient client, HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var response = await _httpClient.PostAsync(...);
+        try
+        {
+            using var response = await client.SendAsync(request, cancellationToken);
+            if ((int)response.StatusCode == 429)
+                return StageResult.RateLimitExceeded("API rate limit exceeded");
+            if (!response.IsSuccessStatusCode)
+                return StageResult.UpstreamError($"Upstream returned {response.StatusCode}");
 
-        if ((int)response.StatusCode == 429)
-            return Task.FromResult<IStageResult>(
-                StageResult.RateLimitExceeded("API rate limit exceeded"));
-
-        if (!response.IsSuccessStatusCode)
-            return Task.FromResult<IStageResult>(
-                StageResult.UpstreamError($"Upstream returned {response.StatusCode}"));
-
-        return Task.FromResult<IStageResult>(StageResult.Success("ok"));
-    }
-    catch (TaskCanceledException)
-    {
-        return Task.FromResult<IStageResult>(StageResult.Timeout("Request timed out"));
+            return StageResult.Success("ok");
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return StageResult.Timeout("Request timed out");
+        }
     }
 }
 ```
@@ -135,4 +134,4 @@ On the server side, configure a retry policy with `retryOn.errorCodes` to target
 }
 ```
 
-Stages that fail with an error code not in the list (e.g. a validation error) are marked `Failed` immediately without retrying.
+The rule fragment above filters retries by error code. A retry also requires remaining attempts and a retryable result. Use `StageResult.TerminalError` when automatic retry must stop. See the [server reliability contract](https://github.com/pipelogiq/pipelogiq/blob/main/docs/reliable-execution.md).

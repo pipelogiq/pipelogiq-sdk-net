@@ -1,6 +1,6 @@
 # Compatibility
 
-SDK `0.5.1` adds bounded worker concurrency on top of the `0.5.0` hardening baseline. It requires server `0.5.0` and its migrations; no additional server migration is introduced. Review the [0.5.1 concurrency upgrade notes](releases/RELEASE_NOTES_v0.5.1.md#upgrade) before updating workers. See [migration](hardening-migration.md). Historical version pairs below describe earlier baselines.
+SDK `0.5.1` adds bounded worker concurrency on top of the `0.5.0` hardening baseline. The minimum server is `0.5.0` with its migrations; no additional server migration is introduced. Review the [0.5.1 concurrency upgrade notes](releases/RELEASE_NOTES_v0.5.1.md#upgrade) before updating workers. See [migration](hardening-migration.md). Historical version pairs below describe earlier baselines.
 
 ## Target framework
 
@@ -45,12 +45,11 @@ executor with no runtime at all.
 
 ## Supported Pipelogiq server versions
 
-SDK `0.5.1` requires Pipelogiq server `v0.5.0` and its database migrations, as described in the [migration guide](hardening-migration.md). The .NET patch version does not require matching Java SDK or server patch versions.
+Documented minimum server is Pipelogiq `v0.5.0` with its database migrations applied, as described in the [migration guide](hardening-migration.md). Tested combination is Community server `v0.5.2` with public NuGet.org `0.5.1` packages over HTTP and AMQP (server patches `v0.5.1` and `v0.5.2` document no external API or schema changes from `v0.5.0`). All seven `0.5.1` packages are published on [NuGet.org](https://www.nuget.org/packages?q=PipelogiqSDK); `0.5.0` was not published to NuGet.org. The .NET patch version does not require matching Java SDK or server patch versions.
 
 The earlier SDK `0.5.0-preview.1` development work referenced an unpublished
 server draft named `0.6.0-preview.1`. That draft was consolidated into server
-`v0.5.0`; it is not a separately available or supported server release. Use the
-SDK `0.5.1` / server `0.5.0` pair above.
+`v0.5.0`; it is not a separately available or supported server release. Use SDK `0.5.1` with the tested server `v0.5.2` and its migrations.
 
 `0.4.0-preview.1` pairs with Pipelogiq server `v0.4.0-preview.1`.
 
@@ -60,7 +59,8 @@ first lease acquisition.
 
 Baseline routes, available since `v0.3.x`:
 
-- `POST /pipelines`
+- `POST /pipelines` (legacy creation with `apiKey` in the body)
+- `GET /pipelines/{pipelineId}` (application key in the header)
 - `POST /logs`
 - `POST /workers/bootstrap`
 - `POST /workers/heartbeat`
@@ -89,7 +89,7 @@ check that the queue belongs to your application. `POST /stages/{stageId}/result
 does not exist before `v0.4.1-preview.1`, so `HttpPipelineRunner` cannot report a
 result against an older server.
 
-Schedule routes, required from `v0.5.0-preview.1` of the server, used by
+Schedule routes, required from `v0.5.0` of the server, used by
 `ScheduleBuilder` and the `*ScheduleAsync` client methods:
 
 - `PUT /schedules/{name}`, `GET /schedules`, `GET /schedules/{name}`
@@ -100,4 +100,4 @@ An older SDK keeps working against the newer server, but its stages do not parti
 lease acquisition or result fencing and cannot opt into idempotent creation, error-code
 retry filtering or sensitive context.
 
-Validate SDK upgrades against the matching server build and migrations before production rollout. This release pairs .NET SDK `0.5.1` with server `0.5.0`; dated release notes remain historical records.
+Validate SDK upgrades against the matching server build and migrations before production rollout. Dated release notes describe the versions tested for each historical release.

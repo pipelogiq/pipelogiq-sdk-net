@@ -1,19 +1,69 @@
 # Pipelogiq .NET SDK
 
-![Release: v0.5.1](https://img.shields.io/badge/release-v0.5.1-blue)
+[![Release: v0.5.1](https://img.shields.io/badge/release-v0.5.1-blue)](https://github.com/pipelogiq/pipelogiq-sdk-net/blob/v0.5.1/docs/releases/RELEASE_NOTES_v0.5.1.md)
+[![NuGet](https://img.shields.io/badge/NuGet-0.5.1-004880)](https://www.nuget.org/packages?q=PipelogiqSDK)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/pipelogiq/pipelogiq-sdk-net/blob/main/LICENSE)
 
-Pipelogiq .NET SDK provides the .NET worker runtime and API client helpers for Pipelogiq pipelines.
-This release targets **v0.5.1** and requires Pipelogiq server `v0.5.0` with its database migrations. See [compatibility](docs/compatibility.md) and [migration instructions](docs/hardening-migration.md).
+.NET 8 worker runtimes and workflow API client for [Pipelogiq](https://github.com/pipelogiq/pipelogiq). **Pipelogiq coordinates multi-stage workflows, persists state, and manages retries, leases, and schedules. Your .NET workers run the business logic.**
+
+**First run:** [HTTP worker example (no broker client)](examples/HttpWorker/README.md) · [AMQP worker example](examples/MinimalWorker/README.md) · [Getting started guide](docs/getting-started.md) · [Interactive .NET guide](https://pipelogiq.com/docs-next/net/getting-started/)
+
+## Prerequisites and compatible versions
+
+- **.NET 8** (`net8.0`) or later
+- **Pipelogiq server:** documented minimum is `v0.5.0` with database migrations applied (see [compatibility](docs/compatibility.md) and [migration instructions](docs/hardening-migration.md)); tested combination is Community server [`v0.5.2`](https://github.com/pipelogiq/pipelogiq/releases/tag/v0.5.2) with public NuGet `0.5.1` packages over HTTP and AMQP
+- Running server external API (`PIPELOGIQ_API_URL`, default `http://localhost:8081`) and an **application API key** (`PIPELOGIQ_API_KEY`) — see the [server Quick Start](https://github.com/pipelogiq/pipelogiq#quick-start)
+
+## Choose a package (`0.5.1` on NuGet)
+
+All seven stable `0.5.1` packages are published on [NuGet.org](https://www.nuget.org/packages?q=PipelogiqSDK). Pick the transport that fits your service:
+
+| Package | Role | Broker dependency | Maintained example |
+|---|---|---|---|
+| [`PipelogiqSDK.Http`](https://www.nuget.org/packages/PipelogiqSDK.Http) | **HTTP worker runtime** (`HttpPipelineRunner`) — fastest broker-free start | None | [`examples/HttpWorker`](examples/HttpWorker/README.md) |
+| [`PipelogiqSDK`](https://www.nuget.org/packages/PipelogiqSDK) | **AMQP worker runtime** (`PipelineRunner`) | `RabbitMQ.Client` | [`examples/MinimalWorker`](examples/MinimalWorker/README.md) |
+| [`PipelogiqSDK.Core`](https://www.nuget.org/packages/PipelogiqSDK.Core) | Contracts, builders, API client (producer-only, no worker runtime) | None | [`docs/getting-started.md`](docs/getting-started.md) |
+| [`PipelogiqSDK.Agent`](https://www.nuget.org/packages/PipelogiqSDK.Agent) | Optional AI agent handlers, LLM planners, tools, Telegram | Via `PipelogiqSDK` | [`examples/SmartExpenseAgent`](examples/SmartExpenseAgent/README.md) |
+| [`PipelogiqSDK.Redis`](https://www.nuget.org/packages/PipelogiqSDK.Redis) | Optional Redis agent session & memory stores | Via `PipelogiqSDK.Agent` | [`examples/ProductionWorker`](examples/ProductionWorker/Program.cs) |
+| [`PipelogiqSDK.Postgres`](https://www.nuget.org/packages/PipelogiqSDK.Postgres) | Optional PostgreSQL agent session & memory stores | Via `PipelogiqSDK.Agent` | [`examples/ProductionWorker`](examples/ProductionWorker/Program.cs) |
+| [`PipelogiqSDK.Testing`](https://www.nuget.org/packages/PipelogiqSDK.Testing) | Optional offline `AgentTestHarness` & `MockLlmPlanner` | Via `PipelogiqSDK.Agent` (offline) | [`docs/ai-agent.md`](docs/ai-agent.md) |
 
 ## Installation
 
-Install the release from a NuGet feed containing the `0.5.1` packages. A local feed supports the same installation without publishing to NuGet.org.
+For a **new empty `.NET 8` console project** (`dotnet new console`), install the SDK package from NuGet.org. When using the .NET generic host (`Host.CreateApplicationBuilder` / `Host.CreateDefaultBuilder`) as in the worker examples below, also install `Microsoft.Extensions.Hosting` (it is an application host package, not an SDK runtime dependency):
 
 ```bash
+# HTTP worker (no RabbitMQ dependency — recommended first run from the host):
+dotnet add package PipelogiqSDK.Http --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
+
+# AMQP (RabbitMQ) worker (requires reachable RabbitMQ — see troubleshooting below):
 dotnet add package PipelogiqSDK --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
+
+# Producer-only (creates/inspects pipelines without hosting a worker or generic host):
+dotnet add package PipelogiqSDK.Core --version 0.5.1
 ```
 
+> Do not substitute legacy `0.4.0-preview.1` preview packages when targeting a `v0.5.x` server. Version `0.5.0` was source-only; `0.5.1` is the stable public NuGet release.
+
 ## Quickstart
+
+### Fastest first run from a repository checkout (HTTP worker)
+
+The pre-configured checkout project [`examples/HttpWorker`](examples/HttpWorker/README.md) already includes `Microsoft.Extensions.Hosting` and works directly from the host against `make compose-latest-up` on `:8081` with zero RabbitMQ setup:
+
+```bash
+export PIPELOGIQ_API_URL="http://localhost:8081"
+export PIPELOGIQ_API_KEY="<your-application-api-key>"
+dotnet run --project examples/HttpWorker
+```
+
+To build the same worker in a **new empty console project** instead of cloning this repo, install `PipelogiqSDK.Http` `0.5.1` and `Microsoft.Extensions.Hosting` `8.0.1` as shown in [Installation](#installation) and follow [`src/Pipelogiq.Sdk.Http/README.md`](src/Pipelogiq.Sdk.Http/README.md).
+
+### AMQP worker (`PipelogiqSDK`)
+
+Use [`examples/MinimalWorker`](examples/MinimalWorker/README.md) (checkout project, already references `Microsoft.Extensions.Hosting`) or a new console project with `PipelogiqSDK` `0.5.1` + `Microsoft.Extensions.Hosting` `8.0.1` when your worker can reach RabbitMQ directly (either on the private `pipelogiq` Docker network with `PIPELOGIQ_API_URL=http://pipelogiq-app:8081` for `make compose-latest-up`, or from the host against `make compose-up` with `PIPELOGIQ_RABBITMQ_URL=amqp://guest:guest@localhost:5672/`):
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -24,24 +74,24 @@ using PipelogiqSDK.Configuration;
 using PipelogiqSDK.Runner;
 using PipelogiqSDK.StageHelper;
 
-var host = Host.CreateDefaultBuilder(args)
-    .ConfigureServices(services =>
-    {
-        services.AddPipelogiq(new PipelogiqRunnerOptions
-        {
-            ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
-            ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
-            WorkerName = "minimal-worker",
-            MaxConcurrency = 4
-        });
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddPipelogiq(new PipelogiqRunnerOptions
+{
+    ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
+    ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081",
+    WorkerName = "minimal-worker",
+    MaxConcurrency = 4
+});
+builder.Services.AddTransient<HelloStageHandler>();
 
-        services.AddTransient<HelloStageHandler>();
-    })
-    .Build();
-
+using var host = builder.Build();
 var runner = host.Services.GetRequiredService<PipelineRunner>();
 runner.RegisterHandler<HelloStageHandler>("HelloStageHandler");
-await runner.StartAsync(CancellationToken.None);
+
+await host.StartAsync();
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+await runner.StartAsync(lifetime.ApplicationStopping);
+await host.StopAsync();
 
 internal sealed record HelloInput(string Name);
 
@@ -55,19 +105,40 @@ internal sealed class HelloStageHandler : IStageHandler<HelloInput>
 }
 ```
 
-For handlers without input (`IStageHandler`), `PipelineBuilder.WithAction(...)` can be called without an input payload:
+In a separate producer, submit input to the AMQP handler registered above. Use `GreetStageHandler` instead for the HTTP checkout example.
 
 ```csharp
+using PipelogiqSDK.Builders;
+using PipelogiqSDK.Configuration;
+
 var options = new PipelogiqRunnerOptions
 {
     ApiKey = Environment.GetEnvironmentVariable("PIPELOGIQ_API_KEY"),
     ApiUrl = Environment.GetEnvironmentVariable("PIPELOGIQ_API_URL") ?? "http://localhost:8081"
 };
 
-await PipelineBuilder.Create("sample-pipeline", options)
-    .WithAction("receipt", "ReceiptHandler")
-    .SendAsync();
+using var pipeline = PipelineBuilder.Create("sample-pipeline", options)
+    .WithAction("hello", "HelloStageHandler", new { Name = "world" });
+await pipeline.SendAsync();
 ```
+
+### Recognize success
+
+When a worker is running and you submit a matching stage:
+
+1. The worker logs bootstrap success (`HTTP worker bootstrapped...` or `Worker bootstrap completed` + `StageNext subscriptions active: 1/1`).
+2. `GET http://localhost:8081/pipelines/{id}` (or the dashboard at `http://localhost:3300`) shows pipeline status **`Completed`** and stage status **`Completed`** with the handler's output (for example `Hello world`).
+
+### Troubleshooting
+
+| Symptom | Check and fix |
+|---|---|
+| `401` / `403` on bootstrap or submit | Pass an **application API key** in `PIPELOGIQ_API_KEY` against external API port `:8081`, not dashboard credentials or `:3300`. |
+| Restore fails looking for `0.5.0` on NuGet.org | `0.5.0` was source-only; reference **`0.5.1`** from NuGet.org for all `PipelogiqSDK*` packages. |
+| Pipeline stays `NotStarted` or `Pending` | Confirm the worker is running against the same application and the registered handler name matches `stageHandlerName` exactly. |
+| `error CS0103: The name 'Host' does not exist` in a new console project | Install `Microsoft.Extensions.Hosting` (`dotnet add package Microsoft.Extensions.Hosting --version 8.0.1`) — the SDK does not pull in the generic host automatically. |
+| AMQP worker cannot resolve `pipelogiq-rabbitmq` from the host | The server's `make compose-latest-up` registry stack keeps RabbitMQ private on the `pipelogiq` Docker network. Use `PipelogiqSDK.Http` from the host, run the AMQP worker on the `pipelogiq` Docker network (`PIPELOGIQ_API_URL=http://pipelogiq-app:8081`), or use the local dev stack (`make compose-up`) with `PIPELOGIQ_RABBITMQ_URL=amqp://guest:guest@localhost:5672/`. |
+| Stage fails on `/stages/{id}/lease/acquire` | Use a server at the documented minimum `v0.5.0` with migrations applied (tested with Community `v0.5.2`). |
 
 ## Worker concurrency
 
@@ -126,15 +197,14 @@ await runner.StartAsync(cts.Token);
 ```
 
 The runner pulls with a long poll, acquires and renews the stage lease, reports
-the result, and acks only after it was accepted. Requires server
-`v0.5.0` for this SDK release. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
+the result, and acks only after it was accepted. The minimum server is
+`v0.5.0` with migrations. See [`examples/HttpWorker`](examples/HttpWorker/README.md).
 
 Prefer the AMQP runner when the dependency is acceptable: a pull is a poll.
 
 ## Schedules
 
-Register a recurring, interval, or one-shot trigger; every firing creates an
-ordinary pipeline that your existing handlers serve unchanged.
+Register a recurring, interval or one-shot trigger. Each created run produces an ordinary pipeline. Server `v0.5.2` skips automatic ticks with `NoWorker` if the application has no live worker.
 
 ```csharp
 await ScheduleBuilder
@@ -161,8 +231,11 @@ See `docs/tracing-opentelemetry.md` for examples.
 
 ## AI Agent
 
+In a new console project using the generic host:
+
 ```bash
 dotnet add package PipelogiqSDK.Agent --version 0.5.1
+dotnet add package Microsoft.Extensions.Hosting --version 8.0.1
 ```
 
 The `PipelogiqSDK.Agent` package includes optional AI agent handlers that can orchestrate tool calls as pipeline stages.
@@ -202,4 +275,6 @@ See `CONTRIBUTING.md` for build, test, branch naming, and pull request expectati
 
 ## License
 
-Licensed under the MIT License. See `LICENSE`.
+Licensed under the **MIT License** ([LICENSE](LICENSE)).
+
+The self-hosted [Pipelogiq server](https://github.com/pipelogiq/pipelogiq) is distributed separately under the Apache-2.0 License for the Community core, with separate commercial terms in [`LICENSE-PRO.md`](https://github.com/pipelogiq/pipelogiq/blob/main/LICENSE-PRO.md). SDK licenses and server edition terms remain distinct.

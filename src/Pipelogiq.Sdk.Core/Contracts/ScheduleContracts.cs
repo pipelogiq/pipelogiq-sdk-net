@@ -24,10 +24,8 @@ public enum OverlapPolicy
     Skip,
 
     /// <summary>
-    /// Create the pipeline, with its first stage depending on the last stage of
-    /// the pipeline still in flight. The dependency is on that pipeline, not on
-    /// the schedule, so several queued runs wait for the same one and then start
-    /// together rather than forming a chain.
+    /// Request a queued run. Server v0.5.2 accepts this value but does not
+    /// guarantee that the previous pipeline finishes before this one starts.
     /// </summary>
     Queue,
 
@@ -39,18 +37,18 @@ public enum OverlapPolicy
 }
 
 /// <summary>
-/// What happens to ticks missed while the scheduler was down or the schedule was
-/// paused. Missed ticks are always recorded, never silently dropped.
+/// Selects missed ticks after scheduler downtime. Server v0.5.2 enumerates
+/// up to 1,000 ticks. Resuming a paused schedule replans from the current time.
 /// </summary>
 public enum CatchupPolicy
 {
     /// <summary>Fire only the latest missed tick. The default.</summary>
     None,
 
-    /// <summary>Fire only the latest missed tick, labelled as a catch-up run.</summary>
+    /// <summary>Select the latest enumerated tick and label it Catchup if earlier ticks were skipped.</summary>
     One,
 
-    /// <summary>Fire up to CatchupMax missed ticks, oldest first.</summary>
+    /// <summary>Select the most recent CatchupMax enumerated ticks in chronological order.</summary>
     All,
 }
 
